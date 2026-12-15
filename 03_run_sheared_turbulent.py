@@ -1,0 +1,282 @@
+#%% Imports
+"""Run with the DYNAMIKS/VirtualFluids environment:
+python wake2027/03_run_sheared_turbulent.py --turbine=hawc2 [--standalone] [--verify]
+Inputs: inputs_sheared_turbulent.yaml, or --inputs /path/to/inputs.yaml.
+"""
+
+import argparse
+from datetime import datetime, timezone
+from importlib.machinery import ModuleSpec
+import json
+from os.path import relpath
+from pathlib import Path
+import shutil
+import sys
+from time import perf_counter
+
+import numpy as np
+import yaml
+from hipersim import Bounds
+from pyfluids import logger
+from pyfluids.builder import (
+    BCVariantsSpec, BoxDefinition, BoxProbeSpec, DomainSpec, ExternalFarmSpec,
+    GridRefinement, LBMParameters, OutputSpec, PrecursorBC, PressureBC,
+    SGSParameters, SimulationConfig, SlipBC, StressBC, PerturbedLogLawIC,
+)
+from wetb import gtsdf
+from wetb.hawc2.htc_file import HTCFile
+from wetb.hawc2.mainbody import HAWC2BladeSpan
+from wetb.hawc2.htc_extensions import HAWC2ModelLayout, HAWC2TurbineModel
+
+from dynamiks.couplings.parameters import SerialCouplingParameters
+from dynamiks.dwm import DWMFlowSimulation
+from dynamiks.dwm.particle_deficit_profiles import jDWMAinslieGenerator
+from dynamiks.utils.geometry import XYZMapper
+from dynamiks.virtualfluids.helpers import ActuatorFarmArgs
+from dynamiks.virtualfluids.turbulence_fields import VirtualFluidsTurbulenceField
+from dynamiks.virtualfluids.virtualfluids_flow_simulation import VirtualFluids_MPI_FlowSimulation
+from dynamiks.wind_turbines.hawc2_standalone import HAWC2Standalone
+from dynamiks.wind_turbines.hawc2_windturbine import ALCoupling, FreeWindCoupling, HAWC2WindTurbines
+
+# H2Lib workers import their library entry point without rerunning this cell script.
+sys.modules['__main__'].__spec__ = ModuleSpec('__main__', loader=None)
+
+#%% Inputs and provenance
+script_path = Path(__file__).resolve()
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--turbine', required=True, choices=('hawc2',))
+parser.add_argument('--standalone', action='store_true', help='Run native HAWC2 BEM through DYNAMIKS without VirtualFluids')
+parser.add_argument('--verify', action='store_true', help='Run the configured 50-second verification case')
+parser.add_argument('--inputs', type=Path, default=script_path.with_name('inputs_sheared_turbulent.yaml'))
+args = parser.parse_args()
+solver = 'hawc2' if args.standalone else 'vf-h2'
+input_path = args.inputs.resolve()
+settings = yaml.safe_load(input_path.read_text())
+paths = {name: (input_path.parent / value).resolve() for name, value in settings['paths'].items()}
+manifest = yaml.safe_load(paths['precursor_manifest'].read_text())
+precursor_config = json.loads(Path(manifest['parameters_json']).read_text())
+coupling = SerialCouplingParameters(**settings['coupling'])
+flow, turbine, operation = settings['flow'], settings['turbine'], settings['operation']
+time_stop = settings['simulation']['verification_time_in_s' if args.verify else 'time_stop_in_s']
+run_id = datetime.now(timezone.utc).strftime('%Y%m%dt%H%M%S_%fz')
+run_path = paths['raw'] / solver / ('verify' if args.verify else 'production') / run_id
+turbine_path = run_path / 'turbine'
+turbine_path.mkdir(parents=True, exist_ok=True)
+shutil.copyfile(input_path, run_path / 'inputs.yaml')
+shutil.copyfile(script_path, run_path / script_path.name)
+shutil.copyfile(paths['precursor_manifest'], run_path / 'precursor.yaml')
+print('Run directory:', run_path, flush=True)
+
+#%% Prescribed operation, flexible blades and rigid remaining bodies
+model_path = paths['hawc2_model']
+model = HAWC2TurbineModel(
+    model_path=model_path, case_name='turbulent_' + solver,
+    time_stop=time_stop, time_step=coupling.dt_turbine_in_s,
+    wind_speed=settings['simulation']['wind_speed_in_m_s'],
+    density=turbine['density_in_kg_m3'], omega_rpm=operation['omega_rpm'],
+    pitch_in_deg=operation['pitch_in_deg'], tilt_in_deg=turbine['tilt_in_deg'],
+    yaw_in_deg=turbine['yaw_in_deg'], cone_in_deg=turbine['cone_in_deg'],
+    gravity_in_m_s2=turbine['gravity_in_m_s2'],
+    aerodynamic_sections_per_blade=turbine['aerodynamic_sections_per_blade'],
+    output_filename=turbine_path / 'loads', logfile=turbine_path / 'hawc2.log',
+    radial_output_filename=turbine_path / 'radial',
+    **{**turbine['hawc2'], 'rigid': turbine['blade_flexibility'] == 'stiff'},
+)
+htc = HTCFile.from_master(model, HAWC2ModelLayout.iea_22mw)
+htc.simulation.solvertype = turbine['hawc2_solver_type']
+htc.simulation.solvertype.comments = '(all-sparse Newmark)'
+for body in htc.new_htc_structure:
+    if body.name_ == 'main_body':
+        body.rigid = int(body.name[0] not in turbine['blade_bodies'] or model.rigid)
+for blade in turbine['blade_bodies']:
+    htc.output.add_sensor('mbdy', 'momentvec', [blade, 1, 1, blade],
+                          comment=f'{blade} root: Mx flapwise, My edgewise, Mz torsion [kNm]')
+    htc.output.add_sensor('mbdy', 'statevec_new', [blade, 'c2def', blade, 'elastic', HAWC2BladeSpan(body=blade, fraction=1.).positions(htc)[0], 1, 0, 0])
+htc.output.add_sensor('aero', 'azimuth', [1])
+htc.output.add_sensor('constraint', 'bearing3', ['shaft_rot', 1])
+if args.standalone:
+    htc = HAWC2Standalone(tiploss_method=settings['standalone']['tiploss_method']).configure_htc(htc, model.wind_speed, turbine_path)
+    turbine_coupling = FreeWindCoupling(settings['inflow']['windfield_update_interval_in_s'])
+else:
+    turbine_coupling = ALCoupling(epsilon_smearing=flow['smearing_width_in_m'])
+    # AL mode bypasses HAWC2's native wind field. Record the hub velocities
+    # supplied by ALCoupling through its existing general-variable sensors.
+    for sensor in list(htc.output.sensors):
+        if sensor.type == 'wind' and sensor.sensor == 'free_wind_center_pos0':
+            sensor.delete()
+    for index in (1, 2, 3):
+        htc.output.add_sensor('general', 'variable', [index, 0])
+htc.save(str(run_path / 'turbine.htc'))
+transform = XYZMapper(offset=turbine['origin_in_m'], orientation=turbine['h2_orientation'])
+turbines = HAWC2WindTurbines(
+    x=[turbine['origin_in_m'][0]], y=[turbine['origin_in_m'][1]], z=[turbine['origin_in_m'][2]],
+    htc_lst=[htc], case_name='../' + relpath(turbine_path, model_path),
+    orientation=transform.orientation, coupling=turbine_coupling,
+    preserve_output_paths=True, suppress_output=True, ghosts=int(args.standalone),
+)
+local_rotor = turbines.rotor_positions_east_north
+flow_transform = XYZMapper(offset=local_rotor[:, 0] - np.array(flow['rotor_center_in_m']),
+                            orientation=np.eye(3))
+
+#%% Native BEM receives the same site through the H2Lib wind-field interface
+if args.standalone:
+    field = VirtualFluidsTurbulenceField.from_netcdf(
+        manifest['velocity_netcdf'], manifest['advection_speed'],
+        [Bounds.Repeat, Bounds.Repeat, Bounds.Error],
+    )
+    # Match the VF inlet plane's ENU origin. Startup repeats the box while
+    # the nominal rotor sampling time is before the first inlet record.
+    site = field.to_site(wd=settings['simulation']['wind_direction_in_deg'],
+                         turbulence_offset=flow_transform.offset)
+    sim = DWMFlowSimulation(
+        site, turbines, particleDeficitGenerator=jDWMAinslieGenerator(),
+        dt=coupling.dt_coupling_in_s, n_particles=settings['standalone']['n_particles'],
+        d_particle=settings['standalone']['particle_spacing_in_D'], addedTurbulenceModel=None,
+    )
+else:
+    #%% Existing native VF velocity replay, as in 05_UsePrecursor_Wakes_DELs
+    vf_path = run_path / 'virtualfluids'
+    vf_path.mkdir()
+    logger.Logger.change_log_path(str(vf_path) + '/')
+    logger.Logger.initialize_logger()
+    finest_level = len(flow['refinement_extents_in_D'])
+    rotor = flow_transform.enh2xyz(local_rotor)
+    local_sections = transform.xyz2enh(np.moveaxis(turbines.h2.get_aerosections_position(), -1, 0))
+    local_sections += turbines.positions_east_north[:, :, None, None]
+    sections = flow_transform.enu2xyz(local_sections - local_rotor[:, :, None, None])
+    refinements = []
+    for level, (lower, upper) in enumerate(flow['refinement_extents_in_D'], 1):
+        lower_m = rotor[:, 0] + np.array(lower) * flow['reference_diameter_in_m']
+        upper_m = rotor[:, 0] + np.array(upper) * flow['reference_diameter_in_m']
+        refinements.append(GridRefinement(level=level, min_x=lower_m[0], min_y=lower_m[1], min_z=lower_m[2],
+                                          max_x=upper_m[0], max_y=upper_m[1], max_z=upper_m[2]))
+    minimum, maximum = np.array(flow['domain_bounds_in_m'])
+    wake = settings['post']['wake']
+    wake_start = wake['verification_start_in_s' if args.verify else 'time_start_in_s']
+    dx_fine = flow['dx_coarse_in_m'] / 2**finest_level
+    wake_probes = []
+    for distance in wake['downstream_positions_in_D']:
+        y_range = rotor[1, 0] + np.array(wake['lateral_range_in_D']) * flow['reference_diameter_in_m']
+        wake_probes.append(BoxProbeSpec(
+            name=f'wake_{distance:g}D',
+            box_definition=BoxDefinition(
+                origin_x=rotor[0, 0] + distance * flow['reference_diameter_in_m'] - dx_fine,
+                origin_y=y_range[0], origin_z=rotor[2, 0] - dx_fine,
+                length_x=2 * dx_fine, length_y=y_range[1] - y_range[0], length_z=2 * dx_fine),
+            statistics=['instant'], output_timeseries=True,
+            averaging_start=wake_start, sample_interval=wake['sample_interval_in_s'],
+            output_start=wake_start, output_interval=time_stop, output_formats=['netcdf'],
+        ))
+
+    # Full cross-sections and rotor-centre slices: running vector means plus
+    # one synchronized final snapshot, using the existing native probe API.
+    maps = settings['post']['maps']
+    z_lower, z_upper = maps['cross_section_z_range_in_m']
+    x_lower, x_upper = maps['longitudinal_x_range_in_m']
+    map_probes = []
+    for distance in wake['downstream_positions_in_D']:
+        map_probes.append(BoxProbeSpec(
+            name=f'cross_{distance:g}D',
+            box_definition=BoxDefinition(
+                origin_x=rotor[0, 0] + distance * flow['reference_diameter_in_m'] - dx_fine,
+                origin_y=y_range[0], origin_z=z_lower,
+                length_x=2 * dx_fine, length_y=y_range[1] - y_range[0], length_z=z_upper - z_lower),
+            statistics=['instant', 'mean'], averaging_start=wake_start,
+            sample_interval=wake['sample_interval_in_s'], output_start=time_stop,
+            output_interval=time_stop, output_formats=['netcdf'],
+        ))
+    map_probes += [
+        BoxProbeSpec(
+            name='rotor_horizontal', box_definition=BoxDefinition(
+                origin_x=x_lower, origin_y=y_range[0], origin_z=rotor[2, 0] - dx_fine,
+                length_x=x_upper - x_lower, length_y=y_range[1] - y_range[0], length_z=2 * dx_fine),
+            statistics=['instant', 'mean'], averaging_start=wake_start,
+            sample_interval=wake['sample_interval_in_s'], output_start=time_stop,
+            output_interval=time_stop, output_formats=['netcdf']),
+        BoxProbeSpec(
+            name='rotor_vertical', box_definition=BoxDefinition(
+                origin_x=x_lower, origin_y=rotor[1, 0] - dx_fine, origin_z=z_lower,
+                length_x=x_upper - x_lower, length_y=2 * dx_fine, length_z=z_upper - z_lower),
+            statistics=['instant', 'mean'], averaging_start=wake_start,
+            sample_interval=wake['sample_interval_in_s'], output_start=time_stop,
+            output_interval=time_stop, output_formats=['netcdf']),
+    ]
+
+    config = SimulationConfig(
+        lbm_params=LBMParameters(
+            dx=flow['dx_coarse_in_m'], dt=coupling.dt_flow_in_s, time_step_level=finest_level,
+            reference_velocity=model.wind_speed, density=model.density,
+            viscosity=flow['viscosity_in_m2_s'], quadric_limiter_p=flow['quadric_limiter'],
+            quadric_limiter_d=flow['quadric_limiter'], quadric_limiter_m=flow['quadric_limiter'],
+        ),
+        domain=DomainSpec(min_x=minimum[0], min_y=minimum[1], min_z=minimum[2],
+                          max_x=maximum[0], max_y=maximum[1], max_z=maximum[2],
+                          periodic_x=False, periodic_y=True, periodic_z=False),
+        grid_refinements=refinements, t_end=time_stop,
+        initial_condition=PerturbedLogLawIC(**{k: v for k, v in precursor_config['initial_condition'].items() if k != 'type'}),
+        boundary_conditions=[
+            StressBC(**{k: v for k, v in precursor_config['boundary_conditions'][0].items() if k != 'type'}),
+            SlipBC(side='PZ', normal_x=0., normal_y=0., normal_z=-1.),
+            PrecursorBC(side='MX', precursor_directory=manifest['velocity_directory'],
+                        precursor_file_name=manifest['velocity_name'], periodic_y=True),
+            PressureBC(side='PX'),
+        ],
+        bc_variants=BCVariantsSpec(precursor='PrecursorNonReflectiveCompressible',
+                                  stress='StressBounceBackCompressible', slip='SlipCompressible'),
+        pressure_forcing=precursor_config['pressure_forcing'],
+        sgs_params=SGSParameters(**precursor_config['sgs_params']),
+        wind_farm=ExternalFarmSpec(coupling_package='dynamiks.virtualfluids.helpers',
+                                   package_params=ActuatorFarmArgs(
+                                       diameter=float(turbines.diameter()[0]), rotor=rotor.tolist(),
+                                       sections=sections.tolist(), smearing_width=flow['smearing_width_in_m'],
+                                       level=finest_level)),
+        output=OutputSpec(prefix='successor', output_path=vf_path, probes=[
+            BoxProbeSpec(name='hub', box_definition=BoxDefinition(
+                origin_x=rotor[0, 0] - 5, origin_y=rotor[1, 0] - 5, origin_z=rotor[2, 0] - 5,
+                length_x=10, length_y=10, length_z=10), statistics=['instant'],
+                output_timeseries=True, averaging_start=0., sample_interval=flow['probe_interval_in_s'],
+                output_start=0., output_interval=time_stop, output_formats=['netcdf']),
+        ] + wake_probes + map_probes, domain=None),
+    )
+    (run_path / 'parameters.json').write_text(config.model_dump_json(indent=2))
+    sim = VirtualFluids_MPI_FlowSimulation(
+        turbines, vf_config=config, coupling=coupling, offset=flow_transform.offset,
+        wind_direction=settings['simulation']['wind_direction_in_deg'],
+    )
+    sim.vf.parameter.set_timestep_out(0)
+
+#%% Run and flush native blade-root time series
+metadata = dict(solver=solver, turbine=args.turbine, standalone=args.standalone,
+                time_stop_in_s=time_stop, operating_point=operation,
+                precursor=manifest, replay_lead_in_s=0.,
+                nominal_rotor_record_start_in_s=manifest['recording_start_in_s']
+                - flow['rotor_center_in_m'][0] / manifest['advection_speed'],
+                recommended_del_start_in_s=settings['simulation']['del_start_in_s'],
+                flow_offset_in_m=flow_transform.offset.tolist(),
+                root_moments=dict(sensor='mbdy momentvec bladeN 1 1 bladeN',
+                                  components=['Mx flapwise', 'My edgewise', 'Mz torsional'], units='kNm'),
+                status='running')
+(run_path / 'run.json').write_text(json.dumps(metadata, indent=2))
+(run_path.parent / 'latest.json').write_text(json.dumps(dict(run_path=str(run_path)), indent=2))
+started = perf_counter()
+try:
+    sim.run(time_stop, verbose=1)
+finally:
+    sim.close()
+
+#%% Verify native HAWC2 output and retain a compact completion record
+output_file = next(turbine_path.glob('*_wt0.hdf5'))
+times, data, info = gtsdf.load(str(output_file))
+root_channels = [index for index, name in enumerate(info['attribute_names'])
+                 if str(name).startswith(('Mx coo: blade', 'My coo: blade', 'Mz coo: blade'))]
+assert len(root_channels) == 9, info['attribute_names']
+assert np.isfinite(data).all(), 'Nonfinite HAWC2 output'
+assert np.isclose(times[-1], time_stop), times[-1]
+assert np.all(np.std(data[:, root_channels], axis=0) > 0), 'Constant blade-root channel'
+metadata.update(status='completed', wall_time_in_s=perf_counter() - started,
+                final_time_in_s=float(times[-1]), samples=len(times), output_file=str(output_file),
+                root_channels=[dict(index=index, name=str(info['attribute_names'][index]),
+                                    unit=str(info['attribute_units'][index]),
+                                    std=float(data[:, index].std())) for index in root_channels])
+(run_path / 'run.json').write_text(json.dumps(metadata, indent=2))
+print('Completed and verified:', run_path, flush=True)

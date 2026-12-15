@@ -1,0 +1,352 @@
+#%% Imports
+"""Run: python3 wake2027/02_run_sheared_laminar.py --turbine=hawc2 [--standalone].
+Inputs: inputs_sheared_laminar.yaml; use the DYNAMIKS/VirtualFluids environment.
+"""
+
+import argparse
+from contextlib import nullcontext
+from datetime import datetime, timezone
+from importlib.machinery import ModuleSpec
+from os.path import relpath
+from pathlib import Path
+import shutil
+import subprocess
+import json
+import sys
+from tempfile import TemporaryDirectory
+
+# H2Lib uses spawn. Treat this cell script like an interactive entry point so
+# workers import their library target without executing the simulation again.
+script_path = Path(__file__).resolve()
+sys.modules["__main__"].__spec__ = ModuleSpec("__main__", loader=None)
+
+import cupy as cp
+import numpy as np
+import yaml
+from h2lib import H2Lib
+from pyfluids import logger
+from pyfluids.builder import (
+    DomainSpec, ExternalFarmSpec, GridRefinement, LBMParameters, OutputSpec,
+    PowerLawIC, PowerLawVelocityBC, PressureBC, SimulationConfig, SlipBC,
+)
+from wetb.hawc2.mainbody import HAWC2BladeSpan, MainBody
+from wetb.hawc2.htc_file import HTCFile
+from wetb.hawc2.htc_extensions import HAWC2ModelLayout, HAWC2TurbineModel
+from dynamiks.couplings.parameters import SerialCouplingParameters
+from dynamiks.utils.geometry import XYZMapper
+from dynamiks.virtualfluids.helpers import ActuatorFarmArgs
+from dynamiks.virtualfluids.virtualfluids_flow_simulation import VirtualFluids_MPI_FlowSimulation
+from dynamiks.wind_turbines.hawc2_standalone import HAWC2Standalone, HAWC2StandaloneFlowSimulation
+from dynamiks.wind_turbines.hawc2_windturbine import ALCoupling, HAWC2WindTurbines
+
+workspace = script_path.parents[1]
+sys.path[:0] = [str(workspace), str(workspace / "reference_repos/eddyson/src")]
+from eddyson.io.json import write_json
+from eddyson.performance.cpu import cpu_energy_meter
+from eddyson.performance.gpu import gpu_energy_meter
+from eddyson.performance.metrics import compute_metrics
+from eddyson.performance.timer import timer
+
+#%% Terminal selection and shared inputs
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--turbine", required=True, choices=("hawc2",))
+parser.add_argument("--standalone", action="store_true", help="Run native HAWC2 BEM through DYNAMIKS without VirtualFluids")
+parser.add_argument("--inputs", type=Path, default=script_path.with_name("inputs_sheared_laminar.yaml"))
+args = parser.parse_args()
+inputs_file = args.inputs.resolve()
+settings = yaml.safe_load(inputs_file.read_text())
+paths = {name: (inputs_file.parent / value).resolve() for name, value in settings["paths"].items()}
+coupling = SerialCouplingParameters(**settings["coupling"])
+flow = settings["flow"]
+turbine = settings["turbine"]
+blade_flexibility = turbine["blade_flexibility"]
+run_key = args.turbine + ("_standalone" if args.standalone else "") + "_" + blade_flexibility
+time_stop = settings["simulation"]["time_stop_in_s"]
+reference_cases = yaml.safe_load(paths["reference"].read_text())["cases"]
+reference_case = next(case for case in reference_cases
+                      if case["configuration"]["wind_speed"] == settings["simulation"]["wind_speed_in_m_s"])
+operation = reference_case["configuration"]
+
+#%% Fitted precursor power law
+manifest = yaml.safe_load(paths["precursor_manifest"].read_text())
+precursor_raw = Path(manifest["parameters_json"]).parent
+precursor_id = precursor_raw.parents[1].name
+fit_path = paths["post_data"] / f"precursor_{precursor_id}.json"
+fit = json.loads(fit_path.read_text())["power_law"]
+wind_speed = fit["reference_velocity_in_m_s"]
+hub_height = fit["reference_height_in_m"]
+shear_exponent = fit["alpha"]
+
+#%% Run directories and provenance
+run_id = datetime.now(timezone.utc).strftime("%Y%m%dt%H%M%S_%fz")
+run_path = paths["raw"] / run_key / run_id
+coupled_path = run_path / "turbine"
+coupled_path.mkdir(parents=True, exist_ok=True)
+shutil.copyfile(inputs_file, run_path / "inputs.yaml")
+shutil.copyfile(paths["reference"], run_path / "reference.yaml")
+shutil.copyfile(fit_path, run_path / "precursor_fit.json")
+shutil.copyfile(paths["precursor_manifest"], run_path / "precursor.yaml")
+if not args.standalone:
+    paths["vf_scratch"].mkdir(parents=True, exist_ok=True)
+    vf_directory = TemporaryDirectory(prefix=args.turbine + "_", dir=paths["vf_scratch"])
+    vf_path = Path(vf_directory.name)
+    logger.Logger.change_log_path(str(vf_path) + "/")
+    logger.Logger.initialize_logger()
+clock = timer()
+
+#%% Turbine providers and geometry (setup is outside the measurement interval)
+with clock.time("initialization"):
+    model_path = paths["hawc2_model"]
+    turbine_model = HAWC2TurbineModel(
+        model_path=model_path,
+        case_name="sheared_hawc2",
+        time_stop=time_stop,
+        time_step=coupling.dt_turbine_in_s,
+        wind_speed=wind_speed,
+        density=turbine["density_in_kg_m3"],
+        omega_rpm=operation["rotor_speed"],
+        pitch_in_deg=operation["pitch"],
+        tilt_in_deg=turbine["tilt_in_deg"],
+        yaw_in_deg=turbine["yaw_in_deg"],
+        cone_in_deg=turbine["cone_in_deg"],
+        gravity_in_m_s2=turbine["gravity_in_m_s2"],
+        aerodynamic_sections_per_blade=turbine["aerodynamic_sections_per_blade"],
+        output_filename=coupled_path / "coupled",
+        radial_output_filename=coupled_path / "coupled_radial",
+        logfile=coupled_path / "coupled.log",
+        **{**turbine["hawc2"], "rigid": blade_flexibility == "stiff"},
+    )
+    htc = HTCFile.from_master(turbine_model, HAWC2ModelLayout.iea_22mw)
+    htc.simulation.solvertype = turbine["hawc2_solver_type"]
+    htc.simulation.solvertype.comments = "(all-sparse Newmark)"
+    for body in htc.new_htc_structure:
+        if body.name_ == "main_body":
+            body.rigid = int(body.name[0] not in turbine["blade_bodies"] or blade_flexibility == "stiff")
+    blade_body = turbine["hawc2_deflection_body"]
+    for span in HAWC2BladeSpan(body=blade_body).positions(htc):
+        htc.output.add_sensor("mbdy", "statevec_new",
+                              [blade_body, "c2def", blade_body, "elastic", span, 1, 0, 0])
+    # Aero sensors use blade arc length, not distance from the rotor centre.
+    blade = MainBody(htc, blade_body)
+    blade_span = blade.span_positions
+    radius = flow["reference_diameter_in_m"] / 2
+    root_radius = radius - blade.c2def[-1, 2]
+    selected_z = settings["post"]["section_radius_fraction"] * radius - root_radius
+    selected_span = float(np.interp(selected_z, blade.c2def[:, 2], blade_span))
+    htc.output.add_sensor("aero", "azimuth", [1])
+    htc.output.add_sensor("aero", "alfa", [1, selected_span], comment="$name(alpha_section) $unit(deg)")
+    htc.output.add_sensor("aero", "secforce", [1, 2, selected_span, 4])
+    htc.output.add_sensor("aero", "secforce", [1, 1, selected_span, 4])
+    htc.output.add_sensor("mbdy", "statevec_new",
+                          [blade_body, "c2def", blade_body, "elastic", selected_span, 1, 0, 0])
+    additional_spans = np.asarray(settings["post"]["additional_blade_span_fractions"]) * blade_span[-1]
+    for fraction, span in zip(settings["post"]["additional_blade_span_fractions"], additional_spans):
+        htc.output.add_sensor("aero", "alfa", [1, float(span)],
+                              comment=f"$name(alpha_span{round(100 * fraction)}) $unit(deg)")
+        htc.output.add_sensor("aero", "secforce", [1, 2, float(span), 4])
+        htc.output.add_sensor("aero", "secforce", [1, 1, float(span), 4])
+        htc.output.add_sensor("mbdy", "statevec_new",
+                              [blade_body, "c2def", blade_body, "elastic", float(span), 1, 0, 0])
+    turbine_transform = XYZMapper(orientation=np.asarray(turbine["h2_orientation"]),
+                                  offset=turbine["origin_in_m"])
+    geometry_htc = htc.copy()
+    for name in list(geometry_htc.contents):
+        if name.startswith("output"):
+            geometry_htc[name].delete()
+    geometry_htc.simulation.logfile = relpath(coupled_path / "geometry.log", model_path)
+    geometry_htc.save(str(run_path / "geometry.htc"))
+    with H2Lib(suppress_output=True) as h2:
+        h2.init(str(run_path / "geometry.htc"), str(model_path))
+        diameter = float(np.atleast_1d(h2.get_diameter())[0])
+        native_rotor_xyz = h2.get_rotor_position()
+    native_rotor = turbine_transform.xyz2enh(np.asarray(native_rotor_xyz)) + np.asarray(turbine["origin_in_m"])
+    # Align the model's physical hub with the precursor reference height.
+    height_shift = hub_height - native_rotor[2]
+    htc.new_htc_structure.orientation.base.inipos[2] -= float(height_shift)
+    native_rotor[2] = hub_height
+    htc.wind.center_pos0 = [float(native_rotor_xyz[0]), float(native_rotor_xyz[1]), -hub_height]
+    write_json(run_path / "geometry.json", dict(
+        blade_span_in_m=blade_span, radial_position_in_m=blade.c2def[:, 2] + root_radius,
+        rotor_radius_in_m=radius, section_span_in_m=selected_span,
+        section_radius_fraction=settings["post"]["section_radius_fraction"],
+        native_hub_height_in_m=float(native_rotor[2]),
+        structural_height_shift_in_m=float(height_shift),
+        additional_sections=[dict(blade_span_fraction=fraction, span_in_m=float(span),
+                                  nominal_radius_fraction=float((np.interp(span, blade_span, blade.c2def[:, 2]) + root_radius) / radius))
+                             for fraction, span in zip(settings["post"]["additional_blade_span_fractions"], additional_spans)],
+    ))
+    if args.standalone:
+        hawc2_coupling = HAWC2Standalone(**settings["standalone"])
+        htc = hawc2_coupling.configure_htc(htc, wind_speed, coupled_path)
+        htc.wind.shear_format = [3, shear_exponent]
+    else:
+        epsilon = flow["smearing_width_per_dx_fine"] * flow["reference_diameter_in_m"] / flow["nodes_per_diameter"]
+        hawc2_coupling = ALCoupling(epsilon_smearing=epsilon, general_variable_uvw=[1, 2, 3])
+    htc.save(str(run_path / "turbine.htc"))
+    turbines = HAWC2WindTurbines(
+        preserve_output_paths=True,
+        x=[turbine["origin_in_m"][0]], y=[turbine["origin_in_m"][1]], z=[turbine["origin_in_m"][2]],
+        htc_lst=[htc], types=0,
+        case_name="../" + relpath(coupled_path, model_path), suppress_output=True,
+        coupling=hawc2_coupling,
+        orientation=turbine_transform.orientation,
+    )
+    if args.standalone:
+        diameter = float(np.atleast_1d(turbines.diameter())[0])
+    local_rotor = turbine_transform.xyz2enh(
+        np.moveaxis(turbines.h2.get_rotor_position(), -1, 0)
+    ) + turbines.positions_east_north
+    local_sections = turbine_transform.xyz2enh(
+        np.moveaxis(turbines.h2.get_aerosections_position(), -1, 0)
+    ) + turbines.positions_east_north[:, :, None, None]
+    print(f"Physical hub height: {local_rotor[2, 0]:.6f} m; power-law reference: {hub_height:.6f} m", flush=True)
+    native_model = "HAWC2 " + ("standalone BEM " if args.standalone else "") + blade_flexibility
+
+#%% Initialize the standalone clock or the coupled flow solver
+if args.standalone:
+    with clock.time("initialization"):
+        sim = HAWC2StandaloneFlowSimulation(
+            turbines, velocity=wind_speed, dt=coupling.dt_coupling_in_s,
+            time_stop=time_stop, wind_direction=settings["simulation"]["wind_direction_in_deg"],
+        )
+else:
+    #%% Position the rotor in the common flow domain
+    grid_diameter = flow["reference_diameter_in_m"]
+    rotation = np.asarray(turbine["flow_orientation"])
+    rotor_center = np.asarray(flow["rotor_center_in_D"]) * grid_diameter
+    rotor_center[2] = hub_height
+    flow_transform = XYZMapper(
+        orientation=rotation,
+        offset=tuple(local_rotor[:, 0] - rotation @ rotor_center),
+    )
+    rotor = flow_transform.enh2xyz(local_rotor)
+    sections = flow_transform.enu2xyz(local_sections - local_rotor[:, :, None, None])
+
+    #%% Grid, laminar shear and actuator-line coupling
+    finest_level = len(flow["refinement_extents_in_D"])
+    dx_fine = grid_diameter / flow["nodes_per_diameter"]
+    dx_coarse = dx_fine * 2**finest_level
+    minimum, maximum = np.asarray(flow["domain_bounds_in_D"]) * grid_diameter
+    minimum = np.floor(minimum / dx_coarse) * dx_coarse
+    maximum = np.ceil(maximum / dx_coarse) * dx_coarse
+    refinement_regions = []
+    for level, (lower, upper) in enumerate(flow["refinement_extents_in_D"], 1):
+        lower_m = rotor[:, 0] + np.asarray(lower) * grid_diameter
+        upper_m = rotor[:, 0] + np.asarray(upper) * grid_diameter
+        refinement_regions.append(GridRefinement(
+            level=level, min_x=lower_m[0], min_y=lower_m[1], min_z=lower_m[2],
+            max_x=upper_m[0], max_y=upper_m[1], max_z=upper_m[2],
+        ))
+    profile = PowerLawIC(reference_speed=wind_speed, reference_height=hub_height, exponent=shear_exponent)
+    config = SimulationConfig(
+        lbm_params=LBMParameters(
+            dx=dx_coarse, dt=coupling.dt_flow_in_s, time_step_level=finest_level,
+            reference_velocity=wind_speed, density=turbine["density_in_kg_m3"],
+            viscosity=flow["viscosity_in_m2_s"],
+            quadric_limiter_p=flow["quadric_limiter"], quadric_limiter_d=flow["quadric_limiter"],
+            quadric_limiter_m=flow["quadric_limiter"],
+        ),
+        domain=DomainSpec(
+            min_x=minimum[0], min_y=minimum[1], min_z=minimum[2],
+            max_x=maximum[0], max_y=maximum[1], max_z=maximum[2],
+            periodic_x=flow["periodic_x"], periodic_y=flow["periodic_y"], periodic_z=flow["periodic_z"],
+        ),
+        grid_refinements=refinement_regions, t_end=time_stop,
+        initial_condition=profile,
+        boundary_conditions=[
+            PowerLawVelocityBC(side="MX", profile=profile),
+            PressureBC(side="PX"),
+            SlipBC(side="MZ", normal_x=0.0, normal_y=0.0, normal_z=1.0),
+            SlipBC(side="PZ", normal_x=0.0, normal_y=0.0, normal_z=1.0),
+        ],
+        wind_farm=ExternalFarmSpec(
+            coupling_package="dynamiks.virtualfluids.helpers",
+            package_params=ActuatorFarmArgs(
+                diameter=diameter, rotor=rotor.tolist(), sections=sections.tolist(),
+                smearing_width=epsilon, level=finest_level,
+            ),
+        ),
+        output=OutputSpec(prefix="sheared_" + args.turbine, output_path=vf_path, probes=[], domain=None),
+    )
+
+    #%% Initialize VirtualFluids before measuring stepping
+    try:
+        with clock.time("initialization"):
+            sim = VirtualFluids_MPI_FlowSimulation(
+                turbines, vf_config=config, coupling=coupling,
+                offset=flow_transform.offset, orientation=flow_transform.orientation,
+                wind_direction=settings["simulation"]["wind_direction_in_deg"],
+            )
+            sim.vf.parameter.set_timestep_out(0)
+            cp.cuda.runtime.deviceSynchronize()
+    except BaseException:
+        turbines.close()
+        raise
+
+#%% Record hardware context and step the simulation
+hardware_info = dict(hardware_type="cpu")
+if not args.standalone:
+    hardware = subprocess.check_output([
+        "nvidia-smi", "-i", str(settings["performance"]["gpu_index"]),
+        "--query-gpu=name,uuid,driver_version", "--format=csv,noheader",
+    ], text=True).strip()
+    gpu_processes = subprocess.check_output([
+        "nvidia-smi", "-i", str(settings["performance"]["gpu_index"]),
+        "--query-compute-apps=pid,process_name,used_memory", "--format=csv,noheader",
+    ], text=True).strip()
+    hardware_info = dict(hardware_type="cpu + gpu", gpu=hardware, compute_processes_at_start=gpu_processes)
+measurement = settings["performance"]
+cpu_meter = cpu_energy_meter(
+    sample_interval_s=measurement["sample_interval_in_s"],
+    allow_sudo_fallback=measurement["allow_sudo_rapl_read"], output_path=run_path / "power_cpu.csv",
+)
+gpu_meter = None if args.standalone else gpu_energy_meter(
+    gpu_index=measurement["gpu_index"], sample_interval_s=measurement["sample_interval_in_s"],
+    output_path=run_path / "power_gpu.csv",
+)
+steps = round(sim.time_stop / coupling.dt_coupling_in_s)
+print(f"{native_model}: {steps} exchanges; raw output: {run_path}", flush=True)
+try:
+    with cpu_meter, (nullcontext() if args.standalone else gpu_meter):
+        with clock.time("stepping"):
+            sim.run(sim.time_stop, verbose=1)
+            if not args.standalone:
+                cp.cuda.runtime.deviceSynchronize()
+finally:
+    # Native output flushing and solver destruction are outside both meters.
+    sim.close()
+
+#%% Retain flow logs and discard the temporary initialization grid
+if not args.standalone:
+    shutil.copytree(vf_path, run_path / "virtualfluids",
+                    ignore=shutil.ignore_patterns("*.vtu", "*.pvtu", "*.pvd"))
+    vf_directory.cleanup()
+
+#%% Save measured time and energy, then publish the completed run pointer
+clock.write(run_path / "timings.json")
+gpu_energy = 0.0 if args.standalone else gpu_meter.energy_kwh
+performance = dict(
+    t2s_in_s=clock.samples["stepping"][0],
+    simulated_time_in_s=sim.time_stop,
+    number_of_iterations=steps,
+    e2s_in_kwh=cpu_meter.energy_kwh + gpu_energy,
+    cpu_energy_in_kwh=cpu_meter.energy_kwh,
+    gpu_energy_in_kwh=gpu_energy,
+    initialization_in_s=sum(clock.samples["initialization"]),
+    timing_scope=("DYNAMIKS step loop" + ("" if args.standalone else " and final GPU synchronization")
+                  + "; excludes initialization and finalization."),
+    energy_scope=("CPU packages (RAPL)" + ("" if args.standalone else " + GPU board (sampled power)")
+                  + ", including idle and other processes; meters bracket the timed loop."),
+)
+result = dict(
+    run_id=run_id, turbine=args.turbine, standalone=args.standalone, blade_flexibility=blade_flexibility, native_model=native_model,
+    run_path=str(run_path), inputs=settings, operating_point=operation,
+    shear=dict(**fit, precursor_fit_path=str(fit_path)),
+    geometry=(dict(diameter_in_m=diameter) if args.standalone else dict(diameter_in_m=diameter, grid_reference_diameter_in_m=grid_diameter, dx_fine_in_m=dx_fine, smearing_width_in_m=epsilon)),
+    hardware=hardware_info,
+    performance=performance,
+)
+result["metrics"] = compute_metrics(result)
+write_json(run_path / "performance.json", result)
+write_json(paths["raw"] / run_key / "latest.json", dict(run_path=str(run_path)))
+print(f"T2S = {performance['t2s_in_s']:.3f} s; E2S = {result['metrics']['e2s_wh']:.4f} Wh")

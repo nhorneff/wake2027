@@ -1,0 +1,121 @@
+# Case 3: solver 3, flexible blades and rigid support/drivetrain bodies.
+# Report Table 7, 11 m/s row: prescribed 6.77094 rpm, pitch 2.42859 deg.
+# Retain the uniform/sheared comparison's zero gravity, tilt and cone.
+# Native BEM includes induction/tip loss; VF supplies AL induction (no BEM).
+# Both consume the unscaled total velocities in the precursor notebook's
+# selected DYNAMIKS VirtualFluidsTurbulenceField. No extra mean wind is added.
+# Use velocity replay (PrecursorNonReflectiveCompressible), allowing VF's
+# dt/dx to differ from the precursor's lattice scaling. Population files
+# remain available in the manifest but are not used in this velocity replay.
+# Replay the existing native velocity VTI files directly; no conversion.
+# VF initializes with the precursor's perturbed log law. The first 150 s
+# are startup/flow development; use the remaining interval for later DELs.
+# HAWC2 uses the existing FreeWindCoupling plus DWMFlowSimulation with a
+# ghost turbine (wake generation disabled) and no added turbulence.
+# Match the inlet's ENU origin: nominal rotor record time is t-x_rotor/U.
+# The BEM wind buffer repeats the box during startup before that time is
+# nonnegative. At 150 s all buffer samples are within the finite record.
+# Keep the precursor's AMD, fixed pressure gradient and rough-wall model.
+# Root moments are saved every HAWC2 step, in each blade's root body frame:
+# Mx=flapwise, My=edgewise, Mz=torsional [kNm], all three blades, signs intact.
+# Keep all samples for later DEL processing; discard startup (200 s for fatigue)
+# consistently in both cases and choose fatigue exponent/reference cycles then.
+paths:
+  hawc2_model: ../reference_repos/IEA-22-280-RWT/HAWC2/IEA-22-280-RWT-Monopile
+  precursor_manifest: raw/precursor.yaml
+  raw: raw/sheared_turbulent
+simulation:
+  time_stop_in_s: 500.0
+  verification_time_in_s: 50.0
+  wind_speed_in_m_s: 11.0
+  wind_direction_in_deg: 270.0
+  del_start_in_s: 200.0
+operation:
+  source: docs/iea-22-280-rwt-report.pdf, Table 7, 11 m/s
+  omega_rpm: 6.77094
+  pitch_in_deg: 2.42859
+coupling:
+  dt_coupling_in_s: 0.02
+  n_flow_steps_per_coupling: 1
+  n_turbine_steps_per_coupling: 2
+inflow:
+  windfield_update_interval_in_s: 1.0
+flow:
+  reference_diameter_in_m: 284.0
+  dx_coarse_in_m: 10.0
+  rotor_center_in_m: [560.0, 2560.0, 170.0]
+  domain_bounds_in_m: [[0.0, 0.0, 0.0], [3000.0, 5120.0, 800.0]]
+  refinement_extents_in_D: [[[-1.0, -1.25, -0.55], [7.0, 1.25, 1.0]]]
+  smearing_width_in_m: 8.927092764082018
+  viscosity_in_m2_s: 1.56e-5
+  quadric_limiter: 0.1
+  probe_interval_in_s: 0.04
+turbine:
+  # Case 3 always uses flexible blades; no terminal override.
+  blade_flexibility: flexible
+  hawc2_solver_type: 3
+  density_in_kg_m3: 1.225
+  aerodynamic_sections_per_blade: 64
+  tilt_in_deg: 0.0
+  yaw_in_deg: 0.0
+  cone_in_deg: 0.0
+  gravity_in_m_s2: 0.0
+  origin_in_m: [0.0, 0.0, 0.0]
+  h2_orientation: [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]]
+  blade_bodies: [blade1, blade2, blade3]
+  hawc2:
+    master_htc: htc/iea_22mw_rwt_steps.htc
+    initial_condition: 1
+    aerodynamics:
+      dynstall_method: 2
+      induction_method: 2
+      tiploss_method: 0
+      unsteady: {only_potential_model: 0, disable_att_flow_mem_effect: 0, update: 1}
+      near_wake: {nw_sweep: 1, nw_curved_bound: 1, only_axial_nw: 0, fast_nwm: 1, only_one_nw_function: 1}
+standalone:
+  tiploss_method: 1
+  n_particles: 10
+  particle_spacing_in_D: 0.2
+
+# Lateral hub-height cuts at 2D/4D/6D span the developing and recovering wake.
+# Retain instantaneous native velocities at 5 Hz, then interpolate each sample
+# to the requested x and physical hub height before calculating mean/std.
+# Wake statistics use 250–500 s: at 6D the inlet-to-probe travel time is ~205 s
+# at the measured transport speed. The extra 45 s reduces startup influence.
+# Fatigue: five nonoverlapping 60 s blocks from 200–500 s, three blades each.
+# WETB ASTM rainflow, range-based DEL, composite-blade m=10, f_eq=1 Hz,
+# 100 range bins, no mean-stress correction. Bar height is the arithmetic mean
+# of the five block averages over blades; error bars are their sample std.
+# Save whole-interval per-blade DELs separately. Neither spread estimates
+# independent-seed uncertainty, and this short record is not a fatigue study.
+post:
+  case_order: [hawc2, vf-h2]
+  wake_cases: [vf-h2]
+  fatigue:
+    time_start_in_s: 200.0
+    time_stop_in_s: 500.0
+    block_duration_in_s: 60.0
+    wohler_exponent: 10.0
+    reference_frequency_in_hz: 1.0
+    rainflow_bins: 100
+    components: {Mx: Flapwise, My: Edgewise, Mz: Torsional}
+    std_ddof: 1
+    source: https://wes.copernicus.org/articles/9/25/2024/
+  wake:
+    downstream_positions_in_D: [2.0, 4.0, 6.0]
+    lateral_range_in_D: [-1.0, 1.0]
+    time_start_in_s: 250.0
+    time_stop_in_s: 500.0
+    verification_start_in_s: 40.0
+    sample_interval_in_s: 0.2
+    std_ddof: 0
+    velocity_normalization_in_m_s: 11.0
+    normalized_velocity_limits: [0.0, 1.6]
+  # Full-plane diagnostics retain running vector means and the final snapshot.
+  # Mean magnitude means |<velocity>|, matching the native pyfluids quantity.
+  maps:
+    cross_section_z_range_in_m: [20.0, 440.0]
+    longitudinal_x_range_in_m: [300.0, 2500.0]
+    velocity_limits_in_m_s: [0.0, 18.0]
+    colorbar_ticks_in_m_s: [0.0, 6.0, 12.0, 18.0]
+  png_dpi: 600

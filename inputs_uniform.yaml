@@ -1,0 +1,87 @@
+# Uniform IEA 22 MW comparison: prescribed speed/pitch, no gravity, tilt or cone.
+# Coupled providers disable internal induction and tip loss; VF supplies induction.
+# --standalone uses native HAWC2 BEM in uniform wind with the tip-loss setting below.
+# Select blade flexibility at the terminal. Match the source notebook's 11 m/s
+# case, 150 s duration, coupling clock, periodic transverse domain and refinement.
+# Time and energy cover stepping only, excluding setup and finalization.
+# Standalone meters CPU packages; coupled runs also meter the GPU board.
+# Energy is machine-wide, without idle subtraction.
+paths:
+  hawc2_model: ../reference_repos/IEA-22-280-RWT/HAWC2/IEA-22-280-RWT-Monopile
+  openfast_model: ../reference_repos/IEA-22-280-RWT/OpenFAST
+  openfast_library: ../reference_repos/openfast/build/modules/openfast-library/libopenfastlib.so
+  wifi_model: ../reference_repos/IEA-22-280-RWT/windIO/IEA-22-280-RWT.yaml
+  reference: ../dynamiks/docs/notebooks/fast_actuator_line/data/steady_states/HAWC2/iea-22-280-rwt-steady-states-hawc2.yaml
+  raw: raw/uniform
+  # VF writes an unconditional initial grid (~3 GB). Use RAM-backed scratch,
+  # retain its logs/YAML in raw, and discard that grid after finalization.
+  vf_scratch: /dev/shm/wake2027_uniform
+simulation:
+  time_stop_in_s: 200.0
+  wind_speed_in_m_s: 11.0
+  wind_direction_in_deg: 270.0
+standalone:
+  tiploss_method: 1
+coupling:
+  dt_coupling_in_s: 0.02
+  n_flow_steps_per_coupling: 1
+  # Shared turbine clock: 0.01 s; HAWC2 takes two steps per DYNAMIKS exchange.
+  n_turbine_steps_per_coupling: 2
+flow:
+  # Use one physical grid for all native turbine geometries.
+  reference_diameter_in_m: 284.0
+  nodes_per_diameter: 64
+  rotor_center_in_D: [4.0, 4.0, 4.0]
+  domain_bounds_in_D: [[0.0, 0.0, 0.0], [8.0, 8.0, 8.0]]
+  refinement_extents_in_D: [[[-1.0, -1.0, -1.0], [3.0, 1.0, 1.0]]]
+  smearing_width_per_dx_fine: 2.011739214441018
+  viscosity_in_m2_s: 1.56e-5
+  quadric_limiter: 0.1
+  sgs_constant: 0.3333333333333333
+  periodic_x: false
+  periodic_y: true
+  periodic_z: true
+turbine:
+  # Blade flexibility must be selected through --blade-flexibility.
+  # Solver 3 in both cases. Only blade rigidity changes; all other bodies
+  # remain rigid, preserving their original mass, inertia and geometry.
+  hawc2_solver_type: 3
+  blade_bodies: [blade1, blade2, blade3]
+  density_in_kg_m3: 1.225
+  aerodynamic_sections_per_blade: 64
+  tilt_in_deg: 0.0
+  yaw_in_deg: 0.0
+  cone_in_deg: 0.0
+  gravity_in_m_s2: 0.0
+  origin_in_m: [0.0, 0.0, 0.0]
+  h2_orientation: [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]]
+  wifi_orientation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+  openfast_orientation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+  flow_orientation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+  # Native elastic states at every c2_def station, excluding pitch and prebend.
+  hawc2_deflection_body: blade1
+  hawc2:
+    master_htc: htc/iea_22mw_rwt_steps.htc
+    initial_condition: 1
+    aerodynamics:
+      dynstall_method: 2
+      induction_method: 2
+      tiploss_method: 0
+      unsteady: {only_potential_model: 0, disable_att_flow_mem_effect: 0, update: 1}
+      near_wake: {nw_sweep: 1, nw_curved_bound: 1, only_axial_nw: 0, fast_nwm: 1, only_one_nw_function: 1}
+  openfast:
+    # 0.01 / 50 = 0.0002 s; 100 native steps per VF exchange.
+    substeps_per_turbine_step: 50
+    master_fst: IEA-22-280-RWT-Monopile/IEA-22-280-RWT-Monopile.fst
+    # Stiff uses ElastoDyn with blade DOFs disabled; flexible uses BeamDyn.
+    tip_loss: false
+    unsteady_aerodynamics: 4
+  wifi:
+    hub_points: 0
+    tower_points: 0
+    initial_azimuth_in_deg: 0.0
+    apply_decambering_correction: false
+performance:
+  gpu_index: 0
+  sample_interval_in_s: 1.0
+  allow_sudo_rapl_read: true

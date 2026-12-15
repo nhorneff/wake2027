@@ -1,0 +1,189 @@
+# Native simulation, monitor, post and export fields match the verified
+# 04_RunPrecursor.ipynb / inputs_precursor.yaml contract (PrecursorInputs).
+# Retain Bastin et al. (2026), doi:10.1088/1742-6596/3224/3/032052,
+# fixed-pressure forcing, wall model, grid, shifted periodicity, AMD, timings,
+# nearest-node hub spectrum, and population/velocity replay writers.
+# Hub height and rated speed: docs/iea-22-280-rwt-report.pdf, Table 1.
+# Calibrate only u_star and a_x using the user's verified notebook result:
+# dynamiks/docs/notebooks/fast_actuator_line/temp/output/precursor/
+# 20261214_134039_059719/post/bastin2026_precursor/precursor_comparison.json.
+# That run used u_star=0.449 m/s and measured planar U(170 m)=12.01239824295044 m/s.
+# Velocity scale s=11/U(170)=0.9157205561724885; u_star_new=s*0.449,
+# a_x_new=s**2*(0.449**2/800). The gradient stays fixed throughout the run,
+# as in the paper. This targets 11 m/s; assess the achieved final mean/offset
+# in precursor_summary.json after the run. No published reference curves are fitted.
+# Keep all other physical/numerical parameters and 25000–30000 s statistics.
+# Uref=11 m/s sets lattice scaling; pyfluids owns dt and nearest-step rounding.
+# Post retains the notebook's typed fields; plots show this IEA 22 MW case only.
+hub_height_in_m: &hub_height 170.0
+simulation:
+  t_end: &end 30000.0
+  lbm_params:
+    dx: 10.0
+    Ma: 0.1
+    reference_velocity: &reference_velocity 11.0
+    # runscript_AMR.py sets density_ratio=1.0; viscosity uses its 1.56e-5 default.
+    density: 1.0
+    viscosity: 1.56e-5
+    quadric_limiter_p: 0.1
+    quadric_limiter_d: 0.1
+    quadric_limiter_m: 0.1
+    time_step_level: 0
+  domain:
+    min_x: 0.0
+    max_x: 5120.0
+    min_y: 0.0
+    max_y: 5120.0
+    min_z: 0.0
+    max_z: &height 800.0
+    periodic_x: true
+    periodic_y: true
+    periodic_z: false
+    periodic_shift_x_y: 880.0
+  initial_condition:
+    type: perturbed_log_law
+    u_star: 0.41115852972144734
+    z0: &roughness 0.0045
+    boundary_layer_height: *height
+    # Authors' revision 5a42e7e hard-codes 0.4 for initialization; wall kappa=0.41.
+    # Current pyfluids also modulates initial vx in y and uses log(z/z0),
+    # whereas the authors used log1p(z/z0). Startup is not bitwise identical.
+    von_karman_constant: 0.4
+  boundary_conditions:
+    - type: stress
+      side: MZ
+      normal_x: 0.0
+      normal_y: 0.0
+      normal_z: 1.0
+      sampling_offset: 2
+      von_karman_constant: 0.41
+      z0: *roughness
+    - type: slip
+      side: PZ
+      normal_x: 0.0
+      normal_y: 0.0
+      normal_z: -1.0
+  # Isothermal, non-rotating, unrefined precursor without a wind farm.
+  grid_refinements: []
+  wind_farm: null
+  coriolis: null
+  forest: null
+  pressure_forcing:
+    type: fixed
+    # a_x=u_star**2/H; calibrated from the verified notebook run (see above).
+    # Uref sets lattice scaling; fixed forcing does not enforce the hub speed.
+    acceleration_x: 0.00021131417070337788
+    acceleration_y: 0.0
+  sgs_params:
+    sgs_model: AMD
+    sgs_constant: 0.333333
+  bc_variants:
+    stress: StressBounceBackCompressible
+    slip: SlipCompressible
+  output:
+    prefix: iea22mw_rated_precursor
+    # Append a timestamp and the notebook's raw/post subdirectories to this root.
+    output_path: raw/precursor
+    max_disk_usage_gib: 50.0
+    min_free_disk_gib: 20.0
+    storage_check_interval: 1.0
+    probes:
+      - type: planar_average
+        name: &profile_probe planes/vertical_mean
+        averaging_start: &averaging_start 25000.0
+        temporal_averaging_start: *averaging_start
+        sample_interval: &profile_interval 1000.0
+        output_start: *end
+        output_interval: *end
+        output_formats: [netcdf]
+      - type: box
+        name: &hub_probe planes/hub_timeseries
+        # Retain the notebook's dx/2 box and nearest-node spectrum at hub height.
+        box_definition:
+          origin_x: 1560.0
+          origin_y: 2560.0
+          origin_z: *hub_height
+          length_x: 5.0
+          length_y: 5.0
+          length_z: 5.0
+        statistics: [instant]
+        output_timeseries: true
+        sample_every_timestep: true
+        averaging_start: *averaging_start
+        # Ignored for sampling when sample_every_timestep=true.
+        sample_interval: 1.0
+        output_start: *averaging_start
+        output_interval: *profile_interval
+        output_formats: [netcdf]
+      - type: plane
+        name: &monitor_probe planes/monitor_y_plane
+        orientation: xz
+        position: 2555.0
+        statistics: [instant]
+        output_formats: [memory]
+        averaging_start: 0.0
+        sample_interval: &monitor_interval 1000.0
+        output_start: *monitor_interval
+        output_interval: *monitor_interval
+      - type: precursor_writer
+        name: &population_writer precursor
+        output_directory: &precursor_directory precursor
+        output_name: precursor
+        position_x: &precursor_x 3000.0
+        y_min: &y_min 0.0
+        y_max: &y_max 5120.0
+        z_min: &z_min 0.0
+        z_max: *height
+        t_start: *averaging_start
+        n_timesteps: &precursor_steps 10
+        output_variable: Distributions
+        max_timesteps_per_file: &frames_per_file 600
+      - type: precursor_writer
+        name: &velocity_writer precursor_velocity
+        output_directory: *precursor_directory
+        output_name: precursor_velocity
+        position_x: *precursor_x
+        y_min: *y_min
+        y_max: *y_max
+        z_min: *z_min
+        z_max: *height
+        t_start: *averaging_start
+        n_timesteps: *precursor_steps
+        output_variable: Velocities
+        max_timesteps_per_file: *frames_per_file
+# DYNAMIKS view, reference comparison, and successor replay settings.
+monitor:
+  probe_name: *monitor_probe
+  y_in_m: 2560.0
+  velocity_limits_in_m_s: [0.0, 17.0]
+  velocity_levels: 55
+  png_dpi: 180
+post:
+  reference_json: ../dynamiks/docs/notebooks/fast_actuator_line/data/precursor/precursor_reference.json
+  profile_probe: *profile_probe
+  hub_probe: *hub_probe
+  velocity_selection:
+    quantity: velocity
+    statistic: spatioTemporalMean
+    time: latest
+  profile_selection:
+    axis: z
+    at: {}
+  reference_height_in_m: *hub_height
+  reference_velocity_in_m_s: *reference_velocity
+  rotor_tip_heights_in_m: [28.0, 312.0]
+  # PostProcess_precursor.py: Hann Welch, constant detrend, 8192/4096 samples.
+  # Taylor conversion uses fixed VHub=11.0 m/s; do not interpolate the point.
+  spectrum_segment_samples: 8192
+  spectrum_overlap_fraction: 0.5
+  spectrum_window: hann
+  spectrum_detrend: constant
+  inertial_guide_k_in_rad_m: [0.01, 0.1]
+  inertial_guide_energy_at_start: 60.0
+export:
+  level: 0
+  duration_in_s: 900.0
+  velocity_writer: *velocity_writer
+  population_writer: *population_writer
+  directory: exchange
+  successor_inputs: raw/precursor.yaml
