@@ -1,6 +1,7 @@
 #%% Imports
-"""Run: python3 wake2027/02_run_sheared_laminar.py --turbine=hawc2 [--standalone].
-Inputs: inputs_sheared_laminar.yaml; select --flow-solver=walberla for waLBerla-wind.
+"""Run: python3 wake2027/02_run_sheared_laminar.py --solver=VF-H2 --blade=flex.
+Inputs: inputs_sheared_laminar.yaml, or --inputs=/path/to/inputs.yaml.
+Use --help for supported solver and blade names.
 """
 
 import argparse
@@ -15,6 +16,8 @@ import json
 import sys
 from tempfile import TemporaryDirectory
 
+from settings import blade_options, case_blades, case_solvers, solver_options
+
 # H2Lib uses spawn. Treat this cell script like an interactive entry point so
 # workers import their library target without executing the simulation again.
 script_path = Path(__file__).resolve()
@@ -22,13 +25,14 @@ workspace = script_path.parents[1]
 sys.modules["__main__"].__spec__ = ModuleSpec("__main__", loader=None)
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--turbine", required=True, choices=("hawc2", "wifi"))
-parser.add_argument("--flow-solver", choices=("virtualfluids", "walberla"), default="virtualfluids")
-parser.add_argument("--standalone", action="store_true", help="Run native HAWC2 BEM through DYNAMIKS without VirtualFluids")
+parser.add_argument("--solver", required=True, choices=case_solvers["sheared_laminar"])
+parser.add_argument("--blade", required=True, choices=blade_options)
 parser.add_argument("--inputs", type=Path, default=script_path.with_name("inputs_sheared_laminar.yaml"))
 args = parser.parse_args()
-if args.standalone and args.turbine != "hawc2":
-    parser.error("--standalone requires --turbine=hawc2")
+if args.blade not in case_blades["sheared_laminar"][args.solver]:
+    parser.error(args.solver + " supports --blade=" + ", ".join(case_blades["sheared_laminar"][args.solver]) + " for this case")
+vars(args).update(solver_options[args.solver])
+args.blade_flexibility = blade_options[args.blade]
 if args.turbine == "wifi":
     sys.path.insert(0, str(workspace / "reference_repos/wifi-flex/src"))
 
@@ -66,6 +70,7 @@ from eddyson.performance.timer import timer
 #%% Terminal selection and shared inputs
 inputs_file = args.inputs.resolve()
 settings = yaml.safe_load(inputs_file.read_text())
+settings["turbine"]["blade_flexibility"] = args.blade_flexibility
 paths = {name: (inputs_file.parent / value).resolve() for name, value in settings["paths"].items()}
 coupling = SerialCouplingParameters(**settings["coupling"])
 flow = settings["flow"]
@@ -95,8 +100,9 @@ run_id = datetime.now(timezone.utc).strftime("%Y%m%dt%H%M%S_%fz")
 run_path = paths["raw"] / run_key / run_id
 coupled_path = run_path / "turbine"
 coupled_path.mkdir(parents=True, exist_ok=True)
-shutil.copyfile(inputs_file, run_path / "inputs.yaml")
+(run_path / "inputs.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))
 shutil.copyfile(script_path, run_path / script_path.name)
+shutil.copyfile(script_path.with_name("settings.py"), run_path / "settings.py")
 shutil.copyfile(paths["reference"], run_path / "reference.yaml")
 shutil.copyfile(fit_path, run_path / "precursor_fit.json")
 shutil.copyfile(paths["precursor_manifest"], run_path / "precursor.yaml")
@@ -405,7 +411,7 @@ performance = dict(
                   + ", including idle and other processes; meters bracket the timed loop."),
 )
 result = dict(
-    run_id=run_id, turbine=args.turbine, flow_solver=args.flow_solver, standalone=args.standalone, blade_flexibility=blade_flexibility, native_model=native_model,
+    run_id=run_id, solver_name=args.solver, turbine=args.turbine, flow_solver=args.flow_solver, standalone=args.standalone, blade_flexibility=blade_flexibility, native_model=native_model,
     run_path=str(run_path), inputs=settings, operating_point=operation,
     shear=dict(**fit, precursor_fit_path=str(fit_path)),
     geometry=(dict(diameter_in_m=diameter) if args.standalone else dict(diameter_in_m=diameter, grid_reference_diameter_in_m=grid_diameter, dx_fine_in_m=dx_fine, smearing_width_in_m=epsilon)),

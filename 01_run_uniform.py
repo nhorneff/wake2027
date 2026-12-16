@@ -1,8 +1,7 @@
 #%% Imports
-"""Run: python3 wake2027/01_run_uniform.py --turbine=hawc2 --blade-flexibility=flexible [--standalone].
-Providers: hawc2, wifi, openfast. Solvers: virtualfluids, walberla, kynema.
+"""Run: python3 wake2027/01_run_uniform.py --solver=VF-H2 --blade=flex.
 Inputs: inputs_uniform.yaml, or --inputs=/path/to/inputs.yaml.
-Use the DYNAMIKS/VirtualFluids environment; wifi flexible uses reference_repos/wifi-flex.
+Use --help for supported solver and blade names.
 """
 
 import argparse
@@ -16,18 +15,22 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from settings import blade_options, case_blades, case_solvers, solver_options
+
 # H2Lib uses spawn. Treat this cell script like an interactive entry point so
 # workers import their library target without executing the simulation again.
 script_path = Path(__file__).resolve()
 sys.modules["__main__"].__spec__ = ModuleSpec("__main__", loader=None)
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--turbine", required=True, choices=("hawc2", "wifi", "openfast"))
-parser.add_argument("--flow-solver", choices=("virtualfluids", "walberla", "kynema"), default="virtualfluids")
-parser.add_argument("--standalone", action="store_true", help="Run native HAWC2 BEM through DYNAMIKS without VirtualFluids")
-parser.add_argument("--blade-flexibility", required=True, choices=("stiff", "flexible"))
+parser.add_argument("--solver", required=True, choices=case_solvers["uniform"])
+parser.add_argument("--blade", required=True, choices=blade_options)
 parser.add_argument("--inputs", type=Path, default=script_path.with_name("inputs_uniform.yaml"))
 args = parser.parse_args()
+if args.blade not in case_blades["uniform"][args.solver]:
+    parser.error(args.solver + " supports --blade=" + ", ".join(case_blades["uniform"][args.solver]) + " for this case")
+vars(args).update(solver_options[args.solver])
+args.blade_flexibility = blade_options[args.blade]
 
 if args.flow_solver == "walberla":
     from walberla_wind import SimulationConfig as WaLBerlaConfig, GridRefinement as WaLBerlaRefinement
@@ -78,10 +81,6 @@ from eddyson.performance.metrics import compute_metrics
 from eddyson.performance.timer import timer
 
 #%% Terminal selection and shared inputs
-if args.standalone and args.turbine != "hawc2":
-    parser.error("--standalone requires --turbine=hawc2")
-if args.standalone and args.flow_solver != "virtualfluids":
-    parser.error("--standalone does not use a coupled flow solver")
 inputs_file = args.inputs.resolve()
 settings = yaml.safe_load(inputs_file.read_text())
 paths = {name: (inputs_file.parent / value).resolve() for name, value in settings["paths"].items()}
@@ -89,7 +88,7 @@ coupling = SerialCouplingParameters(**settings["coupling"])
 flow = settings["flow"]
 turbine = settings["turbine"]
 run_key = args.turbine + ("_standalone" if args.standalone else "") + "_" + args.blade_flexibility
-if args.flow_solver != "virtualfluids":
+if not args.standalone and args.flow_solver != "virtualfluids":
     run_key = args.flow_solver + "_" + run_key
 time_stop = settings["simulation"]["time_stop_in_s"]
 reference_cases = yaml.safe_load(paths["reference"].read_text())["cases"]
@@ -104,6 +103,7 @@ coupled_path = run_path / "turbine"
 coupled_path.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(inputs_file, run_path / "inputs.yaml")
 shutil.copyfile(script_path, run_path / script_path.name)
+shutil.copyfile(script_path.with_name("settings.py"), run_path / "settings.py")
 shutil.copyfile(paths["reference"], run_path / "reference.yaml")
 if not args.standalone and args.flow_solver == "virtualfluids":
     paths["vf_scratch"].mkdir(parents=True, exist_ok=True)
@@ -484,7 +484,7 @@ performance = dict(
                   + ", including idle and other processes; meters bracket the timed loop."),
 )
 result = dict(
-    run_id=run_id, turbine=args.turbine, flow_solver=args.flow_solver, standalone=args.standalone, blade_flexibility=args.blade_flexibility, native_model=native_model,
+    run_id=run_id, solver_name=args.solver, turbine=args.turbine, flow_solver=args.flow_solver, standalone=args.standalone, blade_flexibility=args.blade_flexibility, native_model=native_model,
     run_path=str(run_path), inputs=settings, operating_point=operation,
     geometry=(dict(diameter_in_m=diameter) if args.standalone else dict(diameter_in_m=diameter, grid_reference_diameter_in_m=grid_diameter, dx_fine_in_m=dx_fine, smearing_width_in_m=epsilon)),
     hardware=hardware_info,
