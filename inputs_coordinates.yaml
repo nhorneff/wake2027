@@ -1,5 +1,3 @@
-# Reference body-frame illustration. Physical yaw, tilt and cone are read
-# from the study; rotor phase and pitch below only select the drawn pose.
 paths:
   study: inputs_uniform.yaml
   turbine_stl: stl/iea22mw_case_3_2_wt0_t0_qblade_turbine_without_yellow.stl
@@ -9,3 +7,6 @@ paths:
 illustration:
   azimuth_in_deg: 140.0
   pitch_in_deg: 0.0
+
+# Reference body-frame illustration. Physical yaw, tilt and cone are read
+# from the study; rotor phase and pitch below only select the drawn pose.

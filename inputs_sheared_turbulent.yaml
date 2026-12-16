@@ -1,37 +1,3 @@
-# Match HAWC2 init_AL: vortex-based missing-induction correction with the same
-# actuator smearing width. This differs from the paper's uncorrected setup.
-# --turbine=wifi uses the wifi-flex worktree mirroring MR 86. FlexRotor uses
-# eight retained modes, residual flexibility and the native modal damping.
-# Bending curvature is assembled in fixed pitching axes; material twist rotates
-# stiffness, inertial offsets and load/motion maps consistently at each station.
-# Structural formulation: mylibrary/coupling/verification/sa2026lbmaeroelasticmodel.pdf,
-# sections 2.2.7-2.3.3. Follow MR 86 for the implemented basis functions.
-# Retain MR 86's undeformed actuator coordinates; elastic velocity and twist
-# enter the aerodynamic loads. Convert native fluid reactions to turbine loads.
-# Use zero gravity from turbine.gravity_in_m_s2, including in the modal model.
-# Case 3: solver 3, flexible blades and rigid support/drivetrain bodies.
-# Report Table 7, 11 m/s row: prescribed 6.77094 rpm, pitch 2.42859 deg.
-# Retain the uniform/sheared comparison's zero gravity and reference geometry
-# (6 deg tilt, 4 deg cone).
-# Native BEM includes induction/tip loss; VF supplies AL induction (no BEM).
-# Both consume the unscaled total velocities in the precursor notebook's
-# selected DYNAMIKS VirtualFluidsTurbulenceField. No extra mean wind is added.
-# Use velocity replay (PrecursorNonReflectiveCompressible), allowing VF's
-# dt/dx to differ from the precursor's lattice scaling. Population files
-# remain available in the manifest but are not used in this velocity replay.
-# Replay the existing native velocity VTI files directly; no conversion.
-# VF initializes with the precursor's perturbed log law. The first 150 s
-# are startup/flow development; use the remaining interval for later DELs.
-# HAWC2 uses the existing FreeWindCoupling plus DWMFlowSimulation with a
-# ghost turbine (wake generation disabled) and no added turbulence.
-# Match the inlet's ENU origin: nominal rotor record time is t-x_rotor/U.
-# The BEM wind buffer repeats the box during startup before that time is
-# nonnegative. At 150 s all buffer samples are within the finite record.
-# Keep the precursor's AMD, fixed pressure gradient and rough-wall model.
-# Root moments are saved every HAWC2 step, in each blade's root body frame:
-# Mx=flapwise, My=edgewise, Mz=torsional [kNm], all three blades, signs intact.
-# Keep all samples for later DEL processing; discard startup (200 s for fatigue)
-# consistently in both cases and choose fatigue exponent/reference cycles then.
 paths:
   wifi_model: ../reference_repos/IEA-22-280-RWT/windIO/IEA-22-280-RWT.yaml
   hawc2_model: ../reference_repos/IEA-22-280-RWT/HAWC2/IEA-22-280-RWT-Monopile
@@ -54,14 +20,8 @@ coupling:
 inflow:
   windfield_update_interval_in_s: 1.0
 flow:
-  # Review: retain precursor AMD (C=1/3), fixed SI acceleration, z0 and kappa.
-  # Lutz uses a rotated NREL5MW domain; retain our x-aligned IEA22 replay.
-  # dt=0.02 s moves the tip ~2.014 m < dx_fine=5 m; epsilon/dx=1.7854.
-  # Keep the common 8.927 m physical epsilon to isolate inflow effects.
-  # Kynema shear/replay is not exposed by the current uniform-only binding.
   reference_diameter_in_m: 284.0
   dx_coarse_in_m: 10.0
-  # These native blocks divide the same 300 x 512 x 80 coarse lattice.
   walberla_cells_per_block: [50, 64, 20]
   walberla_gpu_index: 0
   rotor_center_in_m: [560.0, 2560.0, 170.0]
@@ -72,7 +32,6 @@ flow:
   quadric_limiter: 0.1
   probe_interval_in_s: 0.04
 turbine:
-  # Case 3 always uses flexible blades; no terminal override.
   blade_flexibility: flexible
   hawc2_solver_type: 3
   density_in_kg_m3: 1.225
@@ -110,17 +69,6 @@ standalone:
   n_particles: 10
   particle_spacing_in_D: 0.2
 
-# Lateral hub-height cuts at 2D/4D/6D span the developing and recovering wake.
-# Retain instantaneous native velocities at 5 Hz, then interpolate each sample
-# to the requested x and physical hub height before calculating mean/std.
-# Wake statistics use 250–500 s: at 6D the inlet-to-probe travel time is ~205 s
-# at the measured transport speed. The extra 45 s reduces startup influence.
-# Fatigue: five nonoverlapping 60 s blocks from 200–500 s, three blades each.
-# WETB ASTM rainflow, range-based DEL, composite-blade m=10, f_eq=1 Hz,
-# 100 range bins, no mean-stress correction. Bar height is the arithmetic mean
-# of the five block averages over blades; error bars are their sample std.
-# Save whole-interval per-blade DELs separately. Neither spread estimates
-# independent-seed uncertainty, and this short record is not a fatigue study.
 post:
   case_order: [hawc2, vf-h2, vf-wifi-flex, wb-h2]
   wake_cases: [vf-h2, vf-wifi-flex, wb-h2]
@@ -144,8 +92,6 @@ post:
     std_ddof: 0
     velocity_normalization_in_m_s: 11.0
     normalized_velocity_limits: [0.0, 1.6]
-  # Full-plane diagnostics retain running vector means and the final snapshot.
-  # Mean magnitude means |<velocity>|, matching the native pyfluids quantity.
   maps:
     cross_section_z_range_in_m: [20.0, 440.0]
     longitudinal_x_range_in_m: [300.0, 2500.0]
@@ -153,8 +99,41 @@ post:
     colorbar_ticks_in_m_s: [0.0, 6.0, 12.0, 18.0]
   png_dpi: 600
 
-# Sample the actual coupling exchange to diagnose inflow and load offsets.
-# Point forces are fluid reactions in N; section velocities use native flow axes.
-# Kynema also records the composite AMR force integral, excluding covered cells.
 debug:
   coupling_sample_interval_in_s: 1.0
+
+# Match HAWC2 init_AL: vortex-based missing-induction correction with the same
+# actuator smearing width. This differs from the paper's uncorrected setup.
+# --turbine=wifi uses the wifi-flex worktree mirroring MR 86. FlexRotor uses
+# eight retained modes, residual flexibility and the native modal damping.
+# Bending curvature is assembled in fixed pitching axes; material twist rotates
+# stiffness, inertial offsets and load/motion maps consistently at each station.
+# Structural formulation: mylibrary/coupling/verification/sa2026lbmaeroelasticmodel.pdf,
+# sections 2.2.7-2.3.3. Follow MR 86 for the implemented basis functions.
+# Retain MR 86's undeformed actuator coordinates; elastic velocity and twist
+# enter the aerodynamic loads. Convert native fluid reactions to turbine loads.
+# Use zero gravity from turbine.gravity_in_m_s2, including in the modal model.
+# Case 3: solver 3, flexible blades and rigid support/drivetrain bodies.
+# Report Table 7, 11 m/s row: prescribed 6.77094 rpm, pitch 2.42859 deg.
+# Retain the uniform/sheared comparison's zero gravity and reference geometry
+# (6 deg tilt, 4 deg cone).
+# Native BEM includes induction/tip loss; VF supplies AL induction (no BEM).
+# Both consume the unscaled total velocities in the precursor notebook's
+# selected DYNAMIKS VirtualFluidsTurbulenceField. No extra mean wind is added.
+# Compact-velocity manifests supply native populations for local VF replay
+# (PrecursorDistributions). The 30000 s precursor uses dx=10 m, dt=0.04 s,
+# matching this successor's coarse scaling (fine grid: 5 m, 0.02 s).
+# Existing manifests with velocity VTI directories retain velocity replay.
+# BEM and waLBerla consume velocity_netcdf; Emily receives only that archive.
+# VF initializes with the precursor's perturbed log law. The first 150 s
+# are startup/flow development; use the remaining interval for later DELs.
+# HAWC2 uses the existing FreeWindCoupling plus DWMFlowSimulation with a
+# ghost turbine (wake generation disabled) and no added turbulence.
+# Match the inlet's ENU origin: nominal rotor record time is t-x_rotor/U.
+# The BEM wind buffer repeats the box during startup before that time is
+# nonnegative. At 150 s all buffer samples are within the finite record.
+# Keep the precursor's AMD, fixed pressure gradient and rough-wall model.
+# Root moments are saved every HAWC2 step, in each blade's root body frame:
+# Mx=flapwise, My=edgewise, Mz=torsional [kNm], all three blades, signs intact.
+# Keep all samples for later DEL processing; discard startup (200 s for fatigue)
+# consistently in both cases and choose fatigue exponent/reference cycles then.

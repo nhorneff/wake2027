@@ -1,4 +1,17 @@
-# Convert the existing native DYNAMIKS export; no precursor rerun is needed.
+precursor_manifest: raw/precursor.yaml
+output_directory: emily/03_sheared_turbulent_inflow/precursor
+planes_per_batch: 128
+components:
+  v: lateral.fp
+  w: vertical.fp
+  u: streamwise.fp
+inlet_attributes: [201, 300]
+reference_rotor_center_in_m: [560.0, 2560.0, 170.0]
+reference_inlet_x_in_m: 0.0
+
+# Resolve velocity.nc through the latest completed precursor manifest.
+# Share that compact file with Emily. Run this conversion only when needed:
+# full-hour legacy float64 fparser files occupy about 8.85 GB when expanded.
 # fparser records follow the public EllipSys fparser_convert specification:
 # https://gitlab.windenergy.dtu.dk/EllipSys/ellipsys_tools/-/blob/master/fparser_convert/fparser_convert.f
 # inlet_fparser takes cross-flow, vertical, normal components in that order:
@@ -11,15 +24,3 @@
 # fastest within each plane. No Fortran sequential record markers are used.
 # The source time axis is uniform; endpoints define the fparser time spacing.
 # The supplied record is finite: stop before its end rather than recycling it.
-velocity_netcdf: raw/precursor/20261214t134555_145895z/exchange/velocity.nc
-output_directory: emily/03_sheared_turbulent_inflow/precursor
-planes_per_batch: 128
-components:
-  v: lateral.fp
-  w: vertical.fp
-  u: streamwise.fp
-# Reference input.dat fragment. Emily must select her actual inlet attributes
-# and map this placement if her EL3D mesh uses different coordinates.
-inlet_attributes: [201, 300]
-reference_rotor_center_in_m: [560.0, 2560.0, 170.0]
-reference_inlet_x_in_m: 0.0

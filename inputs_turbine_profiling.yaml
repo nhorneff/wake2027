@@ -1,3 +1,21 @@
+base_inputs: inputs_uniform.yaml
+raw_path: raw/turbine_profiling
+reference_model: hawc2
+simulation:
+  iterations: 1000
+  warmup_in_s: 1.0
+models:
+  hawc2:
+    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
+  openfast:
+    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
+  wifi:
+    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
+performance:
+  gpu_index: 0
+  sample_interval_in_s: 0.1
+  allow_sudo_rapl_read: true
+
 # Profile the flexible actuator-line providers with prescribed uniform inflow.
 # Retain the uniform benchmark's aerodynamics, structure and operating point.
 # The dummy advances only the clock: no LES, force projection, flow interpolation
@@ -23,20 +41,3 @@
 # Bar heights show mean costs with +/- one standard deviation, both divided
 # by the reference mean. E2S/T2S points show loop averages per simulated second;
 # sampled energy is integrated over the whole loop, not measured per call.
-base_inputs: inputs_uniform.yaml
-raw_path: raw/turbine_profiling
-reference_model: hawc2
-simulation:
-  iterations: 1000
-  warmup_in_s: 1.0
-models:
-  hawc2:
-    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
-  openfast:
-    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
-  wifi:
-    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
-performance:
-  gpu_index: 0
-  sample_interval_in_s: 0.1
-  allow_sudo_rapl_read: true

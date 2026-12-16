@@ -1,31 +1,3 @@
-# Match HAWC2 init_AL: vortex-based missing-induction correction with the same
-# actuator smearing width. This differs from the paper's uncorrected setup.
-# --turbine=wifi uses the wifi-flex worktree mirroring MR 86. FlexRotor uses
-# eight retained modes, residual flexibility and the native modal damping.
-# Bending curvature is assembled in fixed pitching axes; material twist rotates
-# stiffness, inertial offsets and load/motion maps consistently at each station.
-# Structural formulation: mylibrary/coupling/verification/sa2026lbmaeroelasticmodel.pdf,
-# sections 2.2.7-2.3.3. Follow MR 86 for the implemented basis functions.
-# Retain MR 86's undeformed actuator coordinates; elastic velocity and twist
-# enter the aerodynamic loads. Convert native fluid reactions to turbine loads.
-# Use zero gravity from turbine.gravity_in_m_s2, including in the modal model.
-# Flexible IEA 22 MW: HAWC2 BEM versus VF–HAWC2, both for 200 s.
-# Use the precursor notebook's unscaled log-space fitted power law in both solvers.
-# Preserve the uniform case's nominal 11 m/s prescribed speed/pitch, zero
-# gravity and reference geometry (6 deg tilt, 4 deg cone).
-# The fit supplies the actual hub speed.
-# VF: steady power-law inlet/initial field, lateral periodicity, slip ground/top,
-# no SGS, pressure forcing or imposed fluctuations. Hub is at the fitted height.
-# VF uses pyfluids PowerLawIC and PowerLawVelocityBC. HAWC2 uses native
-# shear_format 3 with the fitted exponent and center_pos0 at the fitted height.
-# Translate the entire HAWC2 structure vertically so its physical hub is 170 m;
-# this preserves rotor geometry while aligning both native power-law profiles.
-# Record blade-1 alpha, rotor-plane pn/pt and elastic deflection at r/R=0.75,
-# plus alpha, pn, pt and displacement/rotation at 90% blade arc span.
-# Also record deflection at every structural station. Arc lengths include prebend.
-# Average three complete turns after 150 s; retain individual turns and std.
-# Native BEM includes tip loss; VF supplies induction for the actuator-line case.
-# Stepping time/energy use the same scope as 01_run_uniform.py.
 paths:
   wifi_model: ../reference_repos/IEA-22-280-RWT/windIO/IEA-22-280-RWT.yaml
   hawc2_model: ../reference_repos/IEA-22-280-RWT/HAWC2/IEA-22-280-RWT-Monopile
@@ -45,20 +17,14 @@ coupling:
   n_flow_steps_per_coupling: 1
   n_turbine_steps_per_coupling: 2
 flow:
-  # Review: preserve this case's fitted power law, no SGS and slip ground/top.
-  # Lutz's rough wall, AMD and turbulent replay belong to the turbulent case.
-  # dt=0.02 s moves the tip ~2.014 m < dx_fine=4.4375 m; epsilon~2 dx.
-  # Kynema shear/replay is not exposed by the current uniform-only binding.
   reference_diameter_in_m: 284.0
   nodes_per_diameter: 64
-  # Native blocks divide the same 256 x 256 x 92 coarse cells.
   walberla_cells_per_block: [32, 32, 46]
   walberla_sgs_constant: 0.0
   rotor_center_in_D:
   - 4.0
   - 4.0
   - 4.0
-  # 816.5 m = 92 coarse cells: shared top aligned for native block refinement.
   domain_bounds_in_D:
   - - 0.0
     - 0.0
@@ -80,9 +46,7 @@ flow:
   periodic_y: true
   periodic_z: false
 turbine:
-  # Case 2 always uses flexible blades; no terminal override.
   blade_flexibility: flexible
-  # Solver 3 supports flexible blades with rigid support/drivetrain bodies.
   hawc2_solver_type: 3
   blade_bodies: [blade1, blade2, blade3]
   density_in_kg_m3: 1.225
@@ -182,8 +146,34 @@ post:
   additional_blade_span_fractions:
   - 0.9
 
-# Sample the actual coupling exchange to diagnose inflow and load offsets.
-# Point forces are fluid reactions in N; section velocities use native flow axes.
-# Kynema also records the composite AMR force integral, excluding covered cells.
 debug:
   coupling_sample_interval_in_s: 1.0
+
+# Match HAWC2 init_AL: vortex-based missing-induction correction with the same
+# actuator smearing width. This differs from the paper's uncorrected setup.
+# --turbine=wifi uses the wifi-flex worktree mirroring MR 86. FlexRotor uses
+# eight retained modes, residual flexibility and the native modal damping.
+# Bending curvature is assembled in fixed pitching axes; material twist rotates
+# stiffness, inertial offsets and load/motion maps consistently at each station.
+# Structural formulation: mylibrary/coupling/verification/sa2026lbmaeroelasticmodel.pdf,
+# sections 2.2.7-2.3.3. Follow MR 86 for the implemented basis functions.
+# Retain MR 86's undeformed actuator coordinates; elastic velocity and twist
+# enter the aerodynamic loads. Convert native fluid reactions to turbine loads.
+# Use zero gravity from turbine.gravity_in_m_s2, including in the modal model.
+# Flexible IEA 22 MW: HAWC2 BEM versus VF–HAWC2, both for 200 s.
+# Use the precursor notebook's unscaled log-space fitted power law in both solvers.
+# Preserve the uniform case's nominal 11 m/s prescribed speed/pitch, zero
+# gravity and reference geometry (6 deg tilt, 4 deg cone).
+# The fit supplies the actual hub speed.
+# VF: steady power-law inlet/initial field, lateral periodicity, slip ground/top,
+# no SGS, pressure forcing or imposed fluctuations. Hub is at the fitted height.
+# VF uses pyfluids PowerLawIC and PowerLawVelocityBC. HAWC2 uses native
+# shear_format 3 with the fitted exponent and center_pos0 at the fitted height.
+# Translate the entire HAWC2 structure vertically so its physical hub is 170 m;
+# this preserves rotor geometry while aligning both native power-law profiles.
+# Record blade-1 alpha, rotor-plane pn/pt and elastic deflection at r/R=0.75,
+# plus alpha, pn, pt and displacement/rotation at 90% blade arc span.
+# Also record deflection at every structural station. Arc lengths include prebend.
+# Average three complete turns after 150 s; retain individual turns and std.
+# Native BEM includes tip loss; VF supplies induction for the actuator-line case.
+# Stepping time/energy use the same scope as 01_run_uniform.py.
