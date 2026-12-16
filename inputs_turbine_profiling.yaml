@@ -1,0 +1,29 @@
+# Profile the flexible actuator-line providers with prescribed uniform inflow.
+# Retain the uniform benchmark's aerodynamics, structure and operating point.
+# The dummy advances only the clock: no LES, force projection, flow interpolation
+# or resolved induction. These loads are not an accuracy reference for LES.
+# Each adapter call includes inflow transfer, aerodynamic/structural advancement,
+# native substeps and HAWC2 worker communication. wiFI is synchronized after each
+# exchange; this measures completed wall time, not CUDA-event kernel-only time.
+# Initialization, warmup, DYNAMIKS sensors and finalization are excluded.
+# Native time-series output is deferred to the final state.
+# Divide summed adapter durations by measured physical time before comparing:
+# a per-step comparison alone rewards large timesteps. HAWC2 is the unit-cost
+# reference, so relative costs below one are faster and above one are slower.
+# Native timesteps remain those used by the uniform comparisons. Equal accuracy
+# must be checked separately with timestep refinement and load/deflection errors;
+# neither a common exchange interval nor this short timing run establishes it.
+# Change each model's coupling below for a separate, archived timestep study.
+base_inputs: inputs_uniform.yaml
+raw_path: raw/turbine_profiling
+reference_model: hawc2
+simulation:
+  time_stop_in_s: 50.0
+  warmup_in_s: 1.0
+models:
+  hawc2:
+    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
+  openfast:
+    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
+  wifi:
+    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
