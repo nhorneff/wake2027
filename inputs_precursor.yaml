@@ -12,12 +12,16 @@
 # a_x_new=s**2*(0.449**2/800). The gradient stays fixed throughout the run,
 # as in the paper. This targets 11 m/s; assess the achieved final mean/offset
 # in precursor_summary.json after the run. No published reference curves are fitted.
-# Keep all other physical/numerical parameters and 25000–30000 s statistics.
+# Active settings below are a 1000 s recording/analysis smoke test.
+# Commented long-run settings retain the 25000–30000 s final average/replay
+# window and the full 0–30000 s diagnostic history. This test includes startup;
+# it checks the diagnostics workflow, not physical statistical convergence.
 # Uref=11 m/s sets lattice scaling; pyfluids owns dt and nearest-step rounding.
 # Post retains the notebook's typed fields; plots show this IEA 22 MW case only.
 hub_height_in_m: &hub_height 170.0
 simulation:
-  t_end: &end 30000.0
+  # t_end: &end 30000.0
+  t_end: &end 1000.0
   lbm_params:
     dx: 10.0
     Ma: 0.1
@@ -90,11 +94,26 @@ simulation:
     probes:
       - type: planar_average
         name: &profile_probe planes/vertical_mean
-        averaging_start: &averaging_start 25000.0
-        temporal_averaging_start: *averaging_start
-        sample_interval: &profile_interval 1000.0
-        output_start: *end
-        output_interval: *end
+        # Long-run diagnostic settings (disabled for the 1000 s test):
+        # averaging_start: &diagnostic_start 0.0
+        # temporal_averaging_start: &averaging_start 25000.0
+        # sample_interval: &profile_interval 1.0
+        # output_start: *diagnostic_start
+        # output_interval: *profile_interval
+        # compute_time_averages: true
+        # Active test: record U, V, streamwise variance and resolved <u'w'>
+        # from startup at all heights, retaining the 1 s profile history.
+        averaging_start: &diagnostic_start 0.0
+        temporal_averaging_start: &averaging_start 0.0
+        sample_interval: &profile_interval 1.0
+        output_start: *diagnostic_start
+        output_interval: *profile_interval
+        compute_time_averages: true
+        # NetCDF appends the profile history to one file per rank/grid level.
+        # *_spatialMean are instantaneous statistics; *_spatioTemporalMean
+        # are cumulative from temporal_averaging_start, not window averages.
+        # For window variance/covariance, average raw moments reconstructed
+        # from instantaneous covariance + products of instantaneous means.
         output_formats: [netcdf]
       - type: box
         name: &hub_probe planes/hub_timeseries
@@ -109,11 +128,16 @@ simulation:
         statistics: [instant]
         output_timeseries: true
         sample_every_timestep: true
-        averaging_start: *averaging_start
+        # Long-run local-history settings (disabled during the test):
+        # averaging_start: *diagnostic_start
+        # output_start: *diagnostic_start
+        # output_interval: 1000.0
+        # Active test: retain local velocities every solver step, flush at 100 s.
+        averaging_start: *diagnostic_start
         # Ignored for sampling when sample_every_timestep=true.
         sample_interval: 1.0
-        output_start: *averaging_start
-        output_interval: *profile_interval
+        output_start: *diagnostic_start
+        output_interval: 100.0
         output_formats: [netcdf]
       - type: plane
         name: &monitor_probe planes/monitor_y_plane
@@ -122,7 +146,8 @@ simulation:
         statistics: [instant]
         output_formats: [memory]
         averaging_start: 0.0
-        sample_interval: &monitor_interval 1000.0
+        # sample_interval: &monitor_interval 1000.0
+        sample_interval: &monitor_interval 100.0
         output_start: *monitor_interval
         output_interval: *monitor_interval
       - type: precursor_writer

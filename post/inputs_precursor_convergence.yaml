@@ -1,0 +1,15 @@
+# Previous-run analysis settings (disabled for the 1000 s smoke test):
+# window_duration_in_s: 1000.0
+# comparison_window_duration_in_s: 2500.0
+# autocorrelation_max_lag_in_s: 500.0
+# Test the diagnostics with short adjacent windows of the saved yz recording.
+# These startup windows check calculations/plots, not physical convergence.
+# Trial tolerances indicate profile agreement, not certified convergence.
+window_duration_in_s: 200.0
+comparison_window_duration_in_s: 400.0
+autocorrelation_max_lag_in_s: 50.0
+relative_tolerances:
+  mean_u: 0.01
+  intensity_u: 0.05
+  stress_uw: 0.05
+  mean_v: 0.001
