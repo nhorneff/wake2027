@@ -37,7 +37,7 @@
         sec	10 0 0 -49 0;
       end c2_def;
       concentrated_mass	10 0 0 0 100000 0 0 0;
-      gravity	0.0;
+      gravity	9.81;
       rigid	1;
     end main_body;
     begin main_body;
@@ -84,7 +84,7 @@
         sec	30 0 0 -144.34468586 0;
         sec	31 0 0 -149.386 0;
       end c2_def;
-      gravity	0.0;
+      gravity	9.81;
       rigid	1;
     end main_body;
     begin main_body;
@@ -113,7 +113,7 @@
         sec	0 5.7;	z, diameter
         sec	4.1425407062805295 5.7;
       end visualization_profile;
-      gravity	0.0;
+      gravity	9.81;
       rigid	1;
     end main_body;
     begin main_body;
@@ -139,7 +139,7 @@
         sec	0 6;	z, diameter
         sec	7.9472357891861645 6;
       end visualization_profile;
-      gravity	0.0;
+      gravity	9.81;
       rigid	1;
     end main_body;
     begin main_body;
@@ -168,7 +168,7 @@
         sec	0 6;	z, diameter
         sec	6.129880124703066 6;
       end visualization_profile;
-      gravity	0.0;
+      gravity	9.81;
       rigid	1;
     end main_body;
     begin main_body;
@@ -191,19 +191,19 @@
         sec	0 5.8;	z, diameter
         sec	4.2 5.8;
       end visualization_profile;
-      gravity	0.0;
+      gravity	9.81;
       rigid	1;
     end main_body;
     begin main_body;
       name	hub2;
       copy_main_body	hub1;
-      gravity	0.0;
+      gravity	9.81;
       rigid	1;
     end main_body;
     begin main_body;
       name	hub3;
       copy_main_body	hub1;
-      gravity	0.0;
+      gravity	9.81;
       rigid	1;
     end main_body;
     begin main_body;
@@ -260,19 +260,19 @@
         sec	39 -0.15523976665590247 -6.846753372290467 137.11386083222018 5.364201929873747;
         sec	40 -0.09962664504241252 -6.991539702870396 137.80171900263872 4.95260629954663;
       end c2_def;
-      gravity	0.0;
+      gravity	9.81;
       rigid	0;
     end main_body;
     begin main_body;
       name	blade2;
       copy_main_body	blade1;
-      gravity	0.0;
+      gravity	9.81;
       rigid	0;
     end main_body;
     begin main_body;
       name	blade3;
       copy_main_body	blade1;
-      gravity	0.0;
+      gravity	9.81;
       rigid	0;
     end main_body;
     begin orientation;
@@ -295,7 +295,7 @@
         mbdy1	towertop last;
         mbdy2	connector 1;
         mbdy2_eulerang	90 0 0;
-        mbdy2_eulerang	0.0 0 0;
+        mbdy2_eulerang	6.0 0 0;
       end relative;
       begin relative;
         mbdy1	connector last;
@@ -308,21 +308,21 @@
         mbdy2	hub1 1;
         mbdy2_eulerang	-90 0 0;
         mbdy2_eulerang	0 180 0;
-        mbdy2_eulerang	0.0 0 0;
+        mbdy2_eulerang	4.0 0 0;
       end relative;
       begin relative;
         mbdy1	shaft last;
         mbdy2	hub2 1;
         mbdy2_eulerang	-90 0 0;
         mbdy2_eulerang	0 60 0;
-        mbdy2_eulerang	0.0 0 0;
+        mbdy2_eulerang	4.0 0 0;
       end relative;
       begin relative;
         mbdy1	shaft last;
         mbdy2	hub3 1;
         mbdy2_eulerang	-90 0 0;
         mbdy2_eulerang	0 -60 0;
-        mbdy2_eulerang	0.0 0 0;
+        mbdy2_eulerang	4.0 0 0;
       end relative;
       begin relative;
         mbdy1	hub1 last;
