@@ -1,6 +1,6 @@
 #%% Imports
 """Run with the DYNAMIKS/VirtualFluids Python environment:
-python wake2027/run_precursor.py
+python wake2027/03_run_precursor.py
 Inputs: inputs_precursor.yaml beside this script, or --inputs=/path/to/inputs.yaml.
 """
 
@@ -16,6 +16,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+from netCDF4 import Dataset
 from pydantic import TypeAdapter
 import xarray as xr
 import yaml
@@ -73,7 +74,9 @@ hub_probe = next(probe for probe in probes if probe.name == inputs.post.hub_prob
 monitor_probe = next(probe for probe in probes if probe.name == inputs.monitor.probe_name)
 velocity_writer_index = next(i for i, probe in enumerate(probes) if probe.name == inputs.export.velocity_writer)
 velocity_writer = probes[velocity_writer_index]
-population_writer = next(probe for probe in probes if probe.name == inputs.export.population_writer)
+compact_export = inputs.export.storage_format == "compact_netcdf"
+population_writer = (next(probe for probe in probes if probe.name == inputs.export.population_writer)
+                     if inputs.export.population_writer is not None else None)
 statistics_start_s = derived.effective_times[f"output.probes.{profile_index}.temporal_averaging_start"]
 monitor_steps = config.seconds_to_timesteps(monitor_probe.output_interval, "monitor.output_interval", positive=True)
 monitor_y = inputs.monitor.y_in_m
@@ -104,13 +107,72 @@ monitor_view = XZView(
     )],
 )
 monitor_view.interactive = True
+
+#%% Stream the compact velocity archive inside the monitored output directory
+exchange_path = (raw_path if compact_export else output_path) / inputs.export.directory
+exchange_path.mkdir(parents=True, exist_ok=True)
+velocity_file = exchange_path / "velocity.nc"
+mean_velocity_file = exchange_path / "mean_velocity.nc"
+if compact_export:
+    recording_start_step = config.seconds_to_timesteps(velocity_writer.output_start, "compact recording start")
+    recording_end_step = config.seconds_to_timesteps(velocity_writer.output_start + inputs.export.duration_in_s, "compact recording end")
+    recording_stride = config.seconds_to_timesteps(velocity_writer.output_interval, "compact recording interval", positive=True)
+    recording_start = recording_start_step * dt_coarse
+    sample_interval = recording_stride * dt_coarse
+    archive = Dataset(velocity_file, "w", format="NETCDF4")
+    recorded_frames = 0
+
+#%% Advance the precursor and sample its native memory probes
 vf.parameter.set_timestep_out(monitor_steps)
 vf.init_timers()
 started = perf_counter()
 try:
     for step in range(1, derived.n_timesteps + 1):
         vf.calculate_timestep(step)
+        if compact_export and recording_start_step <= step <= recording_end_step and (step - recording_start_step) % recording_stride == 0:
+            snapshot = vf.probe_snapshot(inputs.export.velocity_writer, level=inputs.export.level)
+            piece = snapshot.pieces[0]
+            if recorded_frames == 0:
+                x_nodes = np.unique(piece.coordinates[:, 0])
+                plane_x = float(x_nodes[np.abs(x_nodes - velocity_writer.position).argmin()])
+                plane_mask = piece.coordinates[:, 0] == plane_x
+                plane_y = np.unique(piece.coordinates[plane_mask, 1])
+                plane_z = np.unique(piece.coordinates[plane_mask, 2])
+                iy = np.searchsorted(plane_y, piece.coordinates[plane_mask, 1])
+                iz = np.searchsorted(plane_z, piece.coordinates[plane_mask, 2])
+                archive.createDimension("uvw", 3)
+                archive.createDimension("time", None)
+                archive.createDimension("y", len(plane_y))
+                archive.createDimension("z", len(plane_z))
+                archive.createVariable("uvw", str, ("uvw",))[:] = np.array(list("uvw"), dtype=object)
+                archive.createVariable("time", "f8", ("time",)).units = "s"
+                archive.createVariable("y", "f8", ("y",))[:] = plane_y
+                archive.createVariable("z", "f8", ("z",))[:] = plane_z
+                archive.variables["y"].units = "m"
+                archive.variables["z"].units = "m"
+                velocity_variable = archive.createVariable("velocity", inputs.export.netcdf_dtype,
+                    ("uvw", "time", "y", "z"), zlib=True,
+                    complevel=inputs.export.netcdf_compression_level, shuffle=True,
+                    chunksizes=(3, 1, len(plane_y), len(plane_z)))
+                velocity_variable.setncatts({
+                    "source": "VirtualFluids", "units": "m s-1",
+                    "velocity_content": "total velocity including mean wind",
+                    "coordinate_system": "VF Cartesian: x along flow, y transverse, z upward",
+                    "position_x_in_m": plane_x,
+                    "replay_time_origin": "first recorded plane",
+                })
+                plane_velocity = np.empty((3, len(plane_y), len(plane_z)), dtype=inputs.export.netcdf_dtype)
+                velocity_sum_over_y = np.zeros((3, len(plane_z)))
+                print(f"Compact recording: x={plane_x:g} m, {len(plane_y)} x {len(plane_z)} nodes, dt={sample_interval:g} s", flush=True)
+            plane_velocity[:, iy, iz] = piece.values[plane_mask].T
+            velocity_variable[:, recorded_frames] = plane_velocity
+            archive.variables["time"][recorded_frames] = step * dt_coarse
+            velocity_sum_over_y += plane_velocity.sum(axis=1, dtype=np.float64)
+            last_recording_time = step * dt_coarse
+            recorded_frames += 1
         if step % monitor_steps == 0:
+            if compact_export:
+                archive.sync()
             snapshot = monitor_flow.update()
             title = f"IEA 22 MW precursor: y = {monitor_y:g} m, t = {snapshot.time:.2f} s"
             monitor_view.ax_init_kwargs["title"] = title
@@ -121,6 +183,8 @@ try:
                                 dpi=inputs.monitor.png_dpi)
             print(f"Completed {snapshot.time:.2f} / {end_s:.2f} s", flush=True)
 finally:
+    if compact_export:
+        archive.close()
     vf.finalize()
 wall_time_s = perf_counter() - started
 plt.close(monitor_fig)
@@ -214,44 +278,68 @@ summary = {
 }
 (post_path / "precursor_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 
-#%% Export the notebook's replay window and successor manifest
-level = inputs.export.level
-sample_interval = velocity_writer.n_timesteps * dt_coarse / 2**level
-last_part = ceil(inputs.export.duration_in_s / sample_interval / velocity_writer.max_timesteps_per_file)
-exchange_path = output_path / inputs.export.directory
-velocity_directory = exchange_path / "velocity"
-velocity_directory.mkdir(parents=True, exist_ok=True)
-for source in (raw_path / velocity_writer.output_directory).glob(f"{velocity_writer.output_name}_lev_{level}_ID_*_File_*.bin.vti"):
-    part = int(source.name.split("_File_")[1].split(".")[0])
-    if part < last_part:
-        destination = velocity_directory / source.name.replace(f"_lev_{level}_", "_lev_0_")
-        destination.unlink(missing_ok=True)
-        destination.symlink_to(source.resolve())
-recording_start = derived.effective_times[f"output.probes.{velocity_writer_index}.t_start"]
-field = VirtualFluidsTurbulenceField.from_vtk(
-    velocity_directory, advection_velocity, [Bounds.Error] * 3,
-    output_name=velocity_writer.output_name, level=0, recording_start_in_s=recording_start,
-)
-window = field.to_xarray().sel(time=slice(recording_start, recording_start + inputs.export.duration_in_s))
-field = VirtualFluidsTurbulenceField(window, advection_velocity, [Bounds.Error] * 3)
-velocity_file = exchange_path / "velocity.nc"
-mean_velocity_file = exchange_path / "mean_velocity.nc"
-field.to_netcdf(filename=velocity_file)
-window.mean(("time", "y")).to_netcdf(mean_velocity_file)
-precursor = dict(
-    velocity_netcdf=str(velocity_file.resolve()), mean_velocity_netcdf=str(mean_velocity_file.resolve()),
-    velocity_directory=str(velocity_directory.resolve()), velocity_name=velocity_writer.output_name,
-    population_directory=str((raw_path / population_writer.output_directory).resolve()),
-    population_name=population_writer.output_name,
-    parameters_json=str((raw_path / "parameters.json").resolve()), original_level=level,
-    recording_start_in_s=float(window.time[0]), sample_interval_in_s=sample_interval,
-    duration_in_s=float(window.time[-1] - window.time[0]), advection_speed=advection_velocity,
-    y_min_in_m=float(window.y[0]), y_max_in_m=float(window.y[-1]),
-    z_min_in_m=float(window.z[0]), z_max_in_m=float(window.z[-1]),
-    reference_position_x_in_m=velocity_writer.position_x,
-    hub_height_in_m=reference_height, target_velocity_in_m_s=reference_velocity,
-    hub_planar_mean_velocity_in_m_s=hub_mean_velocity,
-)
+#%% Save the replay manifest without duplicating the compact archive
+if compact_export:
+    with Dataset(velocity_file, "a") as archive:
+        archive.variables["velocity"].advection_speed = advection_velocity
+        archive.variables["velocity"].advection_speed_units = "m s-1"
+    mean_velocity = xr.DataArray(
+        velocity_sum_over_y / (recorded_frames * len(plane_y)), dims=("uvw", "z"),
+        coords={"uvw": list("uvw"), "z": plane_z}, name="velocity", attrs={"units": "m s-1"})
+    mean_velocity.to_netcdf(mean_velocity_file)
+    precursor = dict(
+        storage_format="compact_netcdf", velocity_netcdf=str(velocity_file.resolve()),
+        mean_velocity_netcdf=str(mean_velocity_file.resolve()),
+        population_directory=str((raw_path / population_writer.output_directory).resolve()) if population_writer is not None else None,
+        population_name=population_writer.output_name if population_writer is not None else None,
+        parameters_json=str((raw_path / "parameters.json").resolve()), original_level=inputs.export.level,
+        recording_start_in_s=recording_start, sample_interval_in_s=sample_interval,
+        duration_in_s=float(last_recording_time - recording_start), number_of_planes=recorded_frames,
+        advection_speed=advection_velocity, y_min_in_m=float(plane_y[0]), y_max_in_m=float(plane_y[-1]),
+        z_min_in_m=float(plane_z[0]), z_max_in_m=float(plane_z[-1]), reference_position_x_in_m=plane_x,
+        hub_height_in_m=reference_height, target_velocity_in_m_s=reference_velocity,
+        hub_planar_mean_velocity_in_m_s=hub_mean_velocity,
+        replay_preparation="Local VF uses population_directory; share velocity_netcdf with Emily. No duplicate velocity VTI or fparser files are stored.",
+    )
+else:
+    level = inputs.export.level
+    sample_interval = velocity_writer.n_timesteps * dt_coarse / 2**level
+    frame_count = round(inputs.export.duration_in_s / sample_interval) + 1
+    last_part = ceil(frame_count / velocity_writer.max_timesteps_per_file)
+    exchange_path = output_path / inputs.export.directory
+    velocity_directory = exchange_path / "velocity"
+    velocity_directory.mkdir(parents=True, exist_ok=True)
+    for source in (raw_path / velocity_writer.output_directory).glob(f"{velocity_writer.output_name}_lev_{level}_ID_*_File_*.bin.vti"):
+        part = int(source.name.split("_File_")[1].split(".")[0])
+        if part < last_part:
+            destination = velocity_directory / source.name.replace(f"_lev_{level}_", "_lev_0_")
+            destination.unlink(missing_ok=True)
+            destination.symlink_to(source.resolve())
+    recording_start = derived.effective_times[f"output.probes.{velocity_writer_index}.t_start"]
+    field = VirtualFluidsTurbulenceField.from_vtk(
+        velocity_directory, advection_velocity, [Bounds.Error] * 3,
+        output_name=velocity_writer.output_name, level=0, recording_start_in_s=recording_start,
+    )
+    window = field.to_xarray().sel(time=slice(recording_start, recording_start + inputs.export.duration_in_s))
+    field = VirtualFluidsTurbulenceField(window, advection_velocity, [Bounds.Error] * 3)
+    velocity_file = exchange_path / "velocity.nc"
+    mean_velocity_file = exchange_path / "mean_velocity.nc"
+    field.to_netcdf(filename=velocity_file)
+    window.mean(("time", "y")).to_netcdf(mean_velocity_file)
+    precursor = dict(
+        velocity_netcdf=str(velocity_file.resolve()), mean_velocity_netcdf=str(mean_velocity_file.resolve()),
+        velocity_directory=str(velocity_directory.resolve()), velocity_name=velocity_writer.output_name,
+        population_directory=str((raw_path / population_writer.output_directory).resolve()),
+        population_name=population_writer.output_name,
+        parameters_json=str((raw_path / "parameters.json").resolve()), original_level=level,
+        recording_start_in_s=float(window.time[0]), sample_interval_in_s=sample_interval,
+        duration_in_s=float(window.time[-1] - window.time[0]), advection_speed=advection_velocity,
+        y_min_in_m=float(window.y[0]), y_max_in_m=float(window.y[-1]),
+        z_min_in_m=float(window.z[0]), z_max_in_m=float(window.z[-1]),
+        reference_position_x_in_m=velocity_writer.position_x,
+        hub_height_in_m=reference_height, target_velocity_in_m_s=reference_velocity,
+        hub_planar_mean_velocity_in_m_s=hub_mean_velocity,
+    )
 manifest = yaml.safe_dump(precursor, sort_keys=False)
 (exchange_path / "precursor.yaml").write_text(manifest)
 (input_path.parent / inputs.export.successor_inputs).write_text(manifest)

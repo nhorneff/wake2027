@@ -237,6 +237,12 @@ else:
                 output_start=0., output_interval=time_stop, output_formats=['netcdf']),
     ] + wake_probes + map_probes
     if args.flow_solver == 'virtualfluids':
+        if 'velocity_directory' in manifest:
+            replay_directory, replay_name = manifest['velocity_directory'], manifest['velocity_name']
+            replay_variant = 'PrecursorNonReflectiveCompressible'
+        else:
+            replay_directory, replay_name = manifest['population_directory'], manifest['population_name']
+            replay_variant = 'PrecursorDistributions'
         config = SimulationConfig(
             lbm_params=LBMParameters(
                 dx=flow['dx_coarse_in_m'], dt=coupling.dt_flow_in_s, time_step_level=finest_level,
@@ -252,11 +258,11 @@ else:
             boundary_conditions=[
                 StressBC(**{k: v for k, v in precursor_config['boundary_conditions'][0].items() if k != 'type'}),
                 SlipBC(side='PZ', normal_x=0., normal_y=0., normal_z=-1.),
-                PrecursorBC(side='MX', precursor_directory=manifest['velocity_directory'],
-                            precursor_file_name=manifest['velocity_name'], periodic_y=True),
+                PrecursorBC(side='MX', precursor_directory=replay_directory,
+                            precursor_file_name=replay_name, periodic_y=True),
                 PressureBC(side='PX'),
             ],
-            bc_variants=BCVariantsSpec(precursor='PrecursorNonReflectiveCompressible',
+            bc_variants=BCVariantsSpec(precursor=replay_variant,
                                       stress='StressBounceBackCompressible', slip='SlipCompressible'),
             pressure_forcing=precursor_config['pressure_forcing'],
             sgs_params=SGSParameters(**precursor_config['sgs_params']),
