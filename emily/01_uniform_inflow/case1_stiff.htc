@@ -1,7 +1,7 @@
 ;  IEA-22MW-RWT
 ;
   begin simulation;
-    time_stop	150.0;
+    time_stop	200.0;
     solvertype	3;	(sparse newmark)
     on_no_convergence	stop;
     convergence_limits	1000 1 1e-07;
