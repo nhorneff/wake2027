@@ -10,6 +10,7 @@ import numpy as np
 import sympy as sp
 import tables
 import yaml
+from matplotlib.lines import Line2D
 
 from dynamiks.wind_turbines.wifi_windturbine import WiFIWindTurbines
 from wiFI.controller.base_controller import ConstantController
@@ -222,3 +223,25 @@ def read_wifi_output(run_path):
     data['flapwise_in_m'] = np.cos(angle) * displacement[:, 0] - np.sin(angle) * displacement[:, 1]
     data['edgewise_in_m'] = np.sin(angle) * displacement[:, 0] + np.cos(angle) * displacement[:, 1]
     return data
+
+
+def solver_legend(ax, style, handles, labels, *, point_only=False, **kwargs):
+    """Show one flexibility key followed by one entry per solver combination."""
+    entries = dict(zip(labels, handles))
+    ordered = [label for label in (style.labels["reference"], *style.comparison_order)
+               if label in entries]
+    ordered += [label for label in entries if label not in ordered]
+    key_handles = [Line2D([], [], color=style.legend_key_color, linestyle=line,
+                          marker="o" if point_only else None,
+                          markerfacecolor=style.flexibility_markerfaces[flexibility])
+                   for flexibility, line in style.flexibility_linestyles.items()]
+    solver_handles = []
+    for label in ordered:
+        handle = entries[label]
+        if label in style.comparison_order:
+            handle = Line2D([], [], color=handle.get_color(),
+                            linestyle="none" if point_only else "-",
+                            marker=handle.get_marker() if point_only else None)
+        solver_handles.append(handle)
+    return ax.legend(key_handles + solver_handles,
+                     [*style.flexibility_linestyles, *ordered], **kwargs)
