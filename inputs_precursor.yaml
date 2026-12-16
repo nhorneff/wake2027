@@ -1,32 +1,10 @@
-# Native simulation, monitor, post and export fields match the verified
-# 04_RunPrecursor.ipynb / inputs_precursor.yaml contract (PrecursorInputs).
-# Retain Bastin et al. (2026), doi:10.1088/1742-6596/3224/3/032052,
-# fixed-pressure forcing, wall model, grid, shifted periodicity, AMD, timings,
-# nearest-node hub spectrum, and population/velocity replay writers.
-# Hub height and rated speed: docs/iea-22-280-rwt-report.pdf, Table 1.
-# Calibrate only u_star and a_x using the user's verified notebook result:
-# dynamiks/docs/notebooks/fast_actuator_line/temp/output/precursor/
-# 20261214_134039_059719/post/bastin2026_precursor/precursor_comparison.json.
-# That run used u_star=0.449 m/s and measured planar U(170 m)=12.01239824295044 m/s.
-# Velocity scale s=11/U(170)=0.9157205561724885; u_star_new=s*0.449,
-# a_x_new=s**2*(0.449**2/800). The gradient stays fixed throughout the run,
-# as in the paper. This targets 11 m/s; assess the achieved final mean/offset
-# in precursor_summary.json after the run. No published reference curves are fitted.
-# Active settings below are a 1000 s recording/analysis smoke test.
-# Commented long-run settings retain the 25000–30000 s final average/replay
-# window and the full 0–30000 s diagnostic history. This test includes startup;
-# it checks the diagnostics workflow, not physical statistical convergence.
-# Uref=11 m/s sets lattice scaling; pyfluids owns dt and nearest-step rounding.
-# Post retains the notebook's typed fields; plots show this IEA 22 MW case only.
 hub_height_in_m: &hub_height 170.0
 simulation:
-  # t_end: &end 30000.0
-  t_end: &end 1000.0
+  t_end: &end 10000.0
   lbm_params:
     dx: 10.0
     Ma: 0.1
     reference_velocity: &reference_velocity 11.0
-    # runscript_AMR.py sets density_ratio=1.0; viscosity uses its 1.56e-5 default.
     density: 1.0
     viscosity: 1.56e-5
     quadric_limiter_p: 0.1
@@ -49,9 +27,6 @@ simulation:
     u_star: 0.41115852972144734
     z0: &roughness 0.0045
     boundary_layer_height: *height
-    # Authors' revision 5a42e7e hard-codes 0.4 for initialization; wall kappa=0.41.
-    # Current pyfluids also modulates initial vx in y and uses log(z/z0),
-    # whereas the authors used log1p(z/z0). Startup is not bitwise identical.
     von_karman_constant: 0.4
   boundary_conditions:
     - type: stress
@@ -67,15 +42,12 @@ simulation:
       normal_x: 0.0
       normal_y: 0.0
       normal_z: -1.0
-  # Isothermal, non-rotating, unrefined precursor without a wind farm.
   grid_refinements: []
   wind_farm: null
   coriolis: null
   forest: null
   pressure_forcing:
     type: fixed
-    # a_x=u_star**2/H; calibrated from the verified notebook run (see above).
-    # Uref sets lattice scaling; fixed forcing does not enforce the hub speed.
     acceleration_x: 0.00021131417070337788
     acceleration_y: 0.0
   sgs_params:
@@ -86,38 +58,23 @@ simulation:
     slip: SlipCompressible
   output:
     prefix: iea22mw_rated_precursor
-    # Append a timestamp and the notebook's raw/post subdirectories to this root.
     output_path: raw/precursor
     max_disk_usage_gib: 50.0
-    min_free_disk_gib: 20.0
+    min_free_disk_gib: 10.0
     storage_check_interval: 1.0
     probes:
       - type: planar_average
         name: &profile_probe planes/vertical_mean
-        # Long-run diagnostic settings (disabled for the 1000 s test):
-        # averaging_start: &diagnostic_start 0.0
-        # temporal_averaging_start: &averaging_start 25000.0
-        # sample_interval: &profile_interval 1.0
-        # output_start: *diagnostic_start
-        # output_interval: *profile_interval
-        # compute_time_averages: true
-        # Active test: record U, V, streamwise variance and resolved <u'w'>
-        # from startup at all heights, retaining the 1 s profile history.
         averaging_start: &diagnostic_start 0.0
-        temporal_averaging_start: &averaging_start 0.0
+        temporal_averaging_start: &averaging_start 5000.0
         sample_interval: &profile_interval 1.0
         output_start: *diagnostic_start
         output_interval: *profile_interval
         compute_time_averages: true
-        # NetCDF appends the profile history to one file per rank/grid level.
-        # *_spatialMean are instantaneous statistics; *_spatioTemporalMean
-        # are cumulative from temporal_averaging_start, not window averages.
-        # For window variance/covariance, average raw moments reconstructed
-        # from instantaneous covariance + products of instantaneous means.
+        sample_subgrid_scale_fluxes: true
         output_formats: [netcdf]
       - type: box
         name: &hub_probe planes/hub_timeseries
-        # Retain the notebook's dx/2 box and nearest-node spectrum at hub height.
         box_definition:
           origin_x: 1560.0
           origin_y: 2560.0
@@ -128,13 +85,26 @@ simulation:
         statistics: [instant]
         output_timeseries: true
         sample_every_timestep: true
-        # Long-run local-history settings (disabled during the test):
-        # averaging_start: *diagnostic_start
-        # output_start: *diagnostic_start
-        # output_interval: 1000.0
-        # Active test: retain local velocities every solver step, flush at 100 s.
         averaging_start: *diagnostic_start
-        # Ignored for sampling when sample_every_timestep=true.
+        sample_interval: 1.0
+        output_start: *diagnostic_start
+        output_interval: 100.0
+        output_formats: [netcdf]
+      # Eight surrounding cell centers permit interpolation to (2560, 2560, 170) m.
+      # Retain the old hub probe for comparison with existing runs.
+      - type: box
+        name: planes/center_timeseries
+        box_definition:
+          origin_x: 2550.0
+          origin_y: 2550.0
+          origin_z: 160.0
+          length_x: 20.0
+          length_y: 20.0
+          length_z: 20.0
+        statistics: [instant]
+        output_timeseries: true
+        sample_every_timestep: true
+        averaging_start: *diagnostic_start
         sample_interval: 1.0
         output_start: *diagnostic_start
         output_interval: 100.0
@@ -146,7 +116,6 @@ simulation:
         statistics: [instant]
         output_formats: [memory]
         averaging_start: 0.0
-        # sample_interval: &monitor_interval 1000.0
         sample_interval: &monitor_interval 100.0
         output_start: *monitor_interval
         output_interval: *monitor_interval
@@ -159,7 +128,9 @@ simulation:
         y_max: &y_max 5120.0
         z_min: &z_min 0.0
         z_max: *height
-        t_start: *averaging_start
+        # Full-run profile/hub histories support convergence diagnostics.
+        # Limit large replay files to the last 1000 s for available disk space.
+        t_start: &replay_start 9000.0
         n_timesteps: &precursor_steps 10
         output_variable: Distributions
         max_timesteps_per_file: &frames_per_file 600
@@ -172,11 +143,10 @@ simulation:
         y_max: *y_max
         z_min: *z_min
         z_max: *height
-        t_start: *averaging_start
+        t_start: *replay_start
         n_timesteps: *precursor_steps
         output_variable: Velocities
         max_timesteps_per_file: *frames_per_file
-# DYNAMIKS view, reference comparison, and successor replay settings.
 monitor:
   probe_name: *monitor_probe
   y_in_m: 2560.0
@@ -197,8 +167,6 @@ post:
   reference_height_in_m: *hub_height
   reference_velocity_in_m_s: *reference_velocity
   rotor_tip_heights_in_m: [28.0, 312.0]
-  # PostProcess_precursor.py: Hann Welch, constant detrend, 8192/4096 samples.
-  # Taylor conversion uses fixed VHub=11.0 m/s; do not interpolate the point.
   spectrum_segment_samples: 8192
   spectrum_overlap_fraction: 0.5
   spectrum_window: hann
@@ -212,3 +180,24 @@ export:
   population_writer: *population_writer
   directory: exchange
   successor_inputs: raw/precursor.yaml
+
+# Native simulation, monitor, post and export fields match the verified
+# 04_RunPrecursor.ipynb / inputs_precursor.yaml contract (PrecursorInputs).
+# Retain Bastin et al. (2026), doi:10.1088/1742-6596/3224/3/032052,
+# fixed-pressure forcing, wall model, grid, shifted periodicity, AMD, timings,
+# nearest-node hub spectrum, and population/velocity replay writers.
+# Hub height and rated speed: docs/iea-22-280-rwt-report.pdf, Table 1.
+# Calibrate only u_star and a_x using the user's verified notebook result:
+# dynamiks/docs/notebooks/fast_actuator_line/temp/output/precursor/
+# 20261214_134039_059719/post/bastin2026_precursor/precursor_comparison.json.
+# That run used u_star=0.449 m/s and measured planar U(170 m)=12.01239824295044 m/s.
+# Velocity scale s=11/U(170)=0.9157205561724885; u_star_new=s*0.449,
+# a_x_new=s**2*(0.449**2/800). The gradient stays fixed throughout the run,
+# as in the paper. This targets 11 m/s; assess the achieved final mean/offset
+# in precursor_summary.json after the run. No published reference curves are fitted.
+# Active run: 10000 s, diagnostics from startup, final mean over 5000–10000 s,
+# and replay recording over 9000–10000 s. The post notebook's short-window
+# replay diagnostics remain available; the full vertical_mean history supports
+# longer windows. Startup history does not itself establish convergence.
+# Uref=11 m/s sets lattice scaling; pyfluids owns dt and nearest-step rounding.
+# Post retains the notebook's typed fields; plots show this IEA 22 MW case only.
