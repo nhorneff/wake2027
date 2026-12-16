@@ -2,28 +2,31 @@
 
 from eddyson.plot import settings
 from eddyson.plot.style import parameters
+from wake2027.settings import (
+    comparison_order, model_order, solver_abbreviations, solver_options, solver_pairs, turbulent_models,
+)
 
-# Solver names and comparison order are shared by every plot.
-solver_abbreviations = {"hawc2": "H2", "openfast": "OF", "wifi": "wiFI",
-                        "virtualfluids": "VF", "walberla": "wLB", "kynema": "Kyn", "ellipsys": "EL3D"}
-solver_pairs = {"hawc2_standalone": ("hawc2",),
-                "hawc2": ("virtualfluids", "hawc2"),
-                "openfast": ("virtualfluids", "openfast"),
-                "wifi": ("virtualfluids", "wifi"),
-                "walberla_hawc2": ("walberla", "hawc2"),
-                "kynema_hawc2": ("kynema", "hawc2")}
-model_order = tuple(model + "_" + flexibility for model in solver_pairs
-                    for flexibility in ("stiff", "flexible"))
-comparison_order = tuple("-".join(solver_abbreviations[solver] for solver in pair)
-                         for pair in solver_pairs.values())
 flexibility_linestyles = {"rigid": "--", "flex": "-"}
 flexibility_markerfaces = {"rigid": "none", "flex": "auto"}
 legend_key_color = "0.3"
+solver_legend_groups = {
+    "VF-based": tuple(name for name, options in solver_options.items()
+                      if options["flow_solver"] == "virtualfluids"),
+    "H2-based": tuple(name for name, options in solver_options.items()
+                      if options["turbine"] == "hawc2"),
+}
+solver_legend_options = {"ncols": 2, "handlelength": 1.0, "handletextpad": 0.35,
+                         "columnspacing": 0.8, "labelspacing": 0.4}
+solver_legend_header_weight = "bold"
+solver_legend_footer_labels = {"±1 temporal std": "±1 temporal\nstd",
+                               "±1 block std": "±1 block\nstd",
+                               "0.1% tolerance": "0.1%\ntolerance"}
 
 rc_params = parameters(tex=False)
 colors = {"reference": "#666666", "wifi_stiff": "#70A9CF",
           "hawc2_standalone_flexible": "#70A9CF", "hawc2_stiff": "#DDA46F", "hawc2_flexible": "#DDA46F",
           "openfast_stiff": "#82B39A", "openfast_flexible": "#82B39A"}
+colors["hawc2_standalone_stiff"] = colors["hawc2_standalone_flexible"]
 labels = {"reference": "IEA report"}
 labels.update({model + "_" + flexibility: "-".join(solver_abbreviations[solver] for solver in pair)
                for model, pair in solver_pairs.items() for flexibility in ("stiff", "flexible")})
@@ -48,11 +51,7 @@ subplot_height = (settings.column_width - subplot_margins["left"]
 shear_labels = labels
 
 
-# Turbulent inflow comparison; match the existing HAWC2/VF palette.
-turbulent_colors = {"hawc2": colors["hawc2_standalone_flexible"],
-                    "vf-h2": colors["hawc2_flexible"]}
-turbulent_labels = {"hawc2": labels["hawc2_standalone_flexible"], "vf-h2": labels["hawc2_flexible"]}
-turbulent_linestyles = {"hawc2": "-", "vf-h2": "-"}
+# Turbulent inflow comparison.
 turbulent_band_alpha = 0.25
 turbulent_bar_width = 0.6
 turbulent_errorbar_capsize = 2.0
@@ -80,14 +79,8 @@ colors["walberla_hawc2_flexible"] = "#B59ACB"
 # WiFi-Flex uses the same style across all three inflow cases.
 colors["wifi_flexible"] = colors["wifi_stiff"]
 markers["wifi_flexible"] = markers["wifi_stiff"]
-turbulent_colors["vf-wifi-flex"] = colors["wifi_flexible"]
-turbulent_labels["vf-wifi-flex"] = labels["wifi_flexible"]
-turbulent_linestyles["vf-wifi-flex"] = linestyles["wifi_flexible"]
 
 
-turbulent_colors["wb-h2"] = colors["walberla_hawc2_flexible"]
-turbulent_labels["wb-h2"] = labels["walberla_hawc2_flexible"]
-turbulent_linestyles["wb-h2"] = linestyles["walberla_hawc2_flexible"]
 
 markers["walberla_hawc2_flexible"] = "X"
 
@@ -99,6 +92,10 @@ for flexibility in ("stiff", "flexible"):
     key = "kynema_hawc2_" + flexibility
     colors[key] = "#CC9BB4"
     markers[key] = "p"
+
+turbulent_colors = {case: colors[model] for case, model in turbulent_models.items()}
+turbulent_labels = {case: labels[model] for case, model in turbulent_models.items()}
+turbulent_linestyles = {case: linestyles[model] for case, model in turbulent_models.items()}
 
 # Isolated flexible turbine costs; preserve each provider's publication color.
 profiling_colors = {"hawc2": colors["hawc2_flexible"],

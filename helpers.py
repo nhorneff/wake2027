@@ -11,6 +11,7 @@ import sympy as sp
 import tables
 import yaml
 from matplotlib.lines import Line2D
+from matplotlib.patches import Rectangle
 
 from dynamiks.wind_turbines.wifi_windturbine import WiFIWindTurbines
 from wiFI.controller.base_controller import ConstantController
@@ -226,22 +227,41 @@ def read_wifi_output(run_path):
 
 
 def solver_legend(ax, style, handles, labels, *, point_only=False, **kwargs):
-    """Show one flexibility key followed by one entry per solver combination."""
+    """Place the common key above VF-based and H2-based legend columns."""
     entries = dict(zip(labels, handles))
-    ordered = [label for label in (style.labels["reference"], *style.comparison_order)
-               if label in entries]
-    ordered += [label for label in entries if label not in ordered]
-    key_handles = [Line2D([], [], color=style.legend_key_color, linestyle=line,
-                          marker="o" if point_only else None,
-                          markerfacecolor=style.flexibility_markerfaces[flexibility])
-                   for flexibility, line in style.flexibility_linestyles.items()]
-    solver_handles = []
-    for label in ordered:
+    for label in entries.keys() & set(style.comparison_order):
         handle = entries[label]
-        if label in style.comparison_order:
-            handle = Line2D([], [], color=handle.get_color(),
-                            linestyle="none" if point_only else "-",
-                            marker=handle.get_marker() if point_only else None)
-        solver_handles.append(handle)
-    return ax.legend(key_handles + solver_handles,
-                     [*style.flexibility_linestyles, *ordered], **kwargs)
+        if isinstance(handle, Line2D):
+            entries[label] = Line2D([], [], color=handle.get_color(),
+                                    linestyle="none" if point_only else "-",
+                                    marker=handle.get_marker() if point_only else None)
+        else:
+            entries[label] = Rectangle((0, 0), 1, 1, facecolor=handle.patches[0].get_facecolor())
+    columns = []
+    for (flexibility, line), (header, models) in zip(style.flexibility_linestyles.items(),
+                                                    style.solver_legend_groups.items()):
+        key = Line2D([], [], color=style.legend_key_color, linestyle=line,
+                     marker="o" if point_only else None,
+                     markerfacecolor=style.flexibility_markerfaces[flexibility])
+        column = [(key, flexibility)]
+        if style.labels["reference"] in entries:
+            column.append((entries[style.labels["reference"]], style.labels["reference"])
+                          if not columns else (Line2D([], [], visible=False), ""))
+        column.append((Line2D([], [], visible=False), ""))
+        column.append((Line2D([], [], visible=False), header))
+        column.extend((entries[label], label) for label in models if label in entries)
+        columns.append(column)
+    rows = max(map(len, columns))
+    for column in columns:
+        column.extend((Line2D([], [], visible=False), "") for _ in range(rows - len(column)))
+    extras = [label for label in entries if label not in (*style.comparison_order, style.labels["reference"])]
+    columns[0].extend((entries[label], style.solver_legend_footer_labels.get(label, label)) for label in extras)
+    columns[1].extend((Line2D([], [], visible=False), "") for _ in extras)
+    legend_entries = [entry for column in columns for entry in column]
+    legend = ax.legend([handle for handle, label in legend_entries],
+                       [label for handle, label in legend_entries],
+                       **style.solver_legend_options, **kwargs)
+    for text in legend.get_texts():
+        if text.get_text() in style.solver_legend_groups:
+            text.set_weight(style.solver_legend_header_weight)
+    return legend
