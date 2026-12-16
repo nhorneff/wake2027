@@ -1,8 +1,8 @@
 #%% Imports
 """Run: python3 wake2027/01_run_uniform.py --turbine=hawc2 --blade-flexibility=flexible [--standalone].
-Providers: hawc2, wifi, openfast. Blade flexibility requires stiff or flexible.
+Providers: hawc2, wifi, openfast. Solvers: virtualfluids, walberla, kynema.
 Inputs: inputs_uniform.yaml, or --inputs=/path/to/inputs.yaml.
-Use the DYNAMIKS/VirtualFluids environment; wiFI supports stiff blades.
+Use the DYNAMIKS/VirtualFluids environment; wifi flexible uses reference_repos/wifi-flex.
 """
 
 import argparse
@@ -20,6 +20,25 @@ from tempfile import TemporaryDirectory
 # workers import their library target without executing the simulation again.
 script_path = Path(__file__).resolve()
 sys.modules["__main__"].__spec__ = ModuleSpec("__main__", loader=None)
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--turbine", required=True, choices=("hawc2", "wifi", "openfast"))
+parser.add_argument("--flow-solver", choices=("virtualfluids", "walberla", "kynema"), default="virtualfluids")
+parser.add_argument("--standalone", action="store_true", help="Run native HAWC2 BEM through DYNAMIKS without VirtualFluids")
+parser.add_argument("--blade-flexibility", required=True, choices=("stiff", "flexible"))
+parser.add_argument("--inputs", type=Path, default=script_path.with_name("inputs_uniform.yaml"))
+args = parser.parse_args()
+
+if args.flow_solver == "walberla":
+    from walberla_wind import SimulationConfig as WaLBerlaConfig, GridRefinement as WaLBerlaRefinement
+    from dynamiks.walberla import WaLBerla_MPI_FlowSimulation
+
+if args.flow_solver == "kynema":
+    from kynema_sgf import SimulationConfig as KynemaConfig, GridRefinement as KynemaRefinement
+    from dynamiks.kynema import Kynema_MPI_FlowSimulation
+
+if args.turbine == "wifi" and args.blade_flexibility == "flexible":
+    sys.path.insert(0, str(script_path.parents[1] / "reference_repos/wifi-flex/src"))
 
 import cupy as cp
 import numpy as np
@@ -59,23 +78,19 @@ from eddyson.performance.metrics import compute_metrics
 from eddyson.performance.timer import timer
 
 #%% Terminal selection and shared inputs
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--turbine", required=True, choices=("hawc2", "wifi", "openfast"))
-parser.add_argument("--standalone", action="store_true", help="Run native HAWC2 BEM through DYNAMIKS without VirtualFluids")
-parser.add_argument("--blade-flexibility", required=True, choices=("stiff", "flexible"))
-parser.add_argument("--inputs", type=Path, default=script_path.with_name("inputs_uniform.yaml"))
-args = parser.parse_args()
 if args.standalone and args.turbine != "hawc2":
     parser.error("--standalone requires --turbine=hawc2")
+if args.standalone and args.flow_solver != "virtualfluids":
+    parser.error("--standalone does not use a coupled flow solver")
 inputs_file = args.inputs.resolve()
 settings = yaml.safe_load(inputs_file.read_text())
 paths = {name: (inputs_file.parent / value).resolve() for name, value in settings["paths"].items()}
 coupling = SerialCouplingParameters(**settings["coupling"])
 flow = settings["flow"]
 turbine = settings["turbine"]
-if args.turbine == "wifi" and args.blade_flexibility == "flexible":
-    parser.error("wiFI StiffRotor supports --blade-flexibility=stiff; use hawc2 or openfast for flexible blades")
 run_key = args.turbine + ("_standalone" if args.standalone else "") + "_" + args.blade_flexibility
+if args.flow_solver != "virtualfluids":
+    run_key = args.flow_solver + "_" + run_key
 time_stop = settings["simulation"]["time_stop_in_s"]
 reference_cases = yaml.safe_load(paths["reference"].read_text())["cases"]
 reference_case = next(case for case in reference_cases
@@ -89,7 +104,7 @@ coupled_path = run_path / "turbine"
 coupled_path.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(inputs_file, run_path / "inputs.yaml")
 shutil.copyfile(paths["reference"], run_path / "reference.yaml")
-if not args.standalone:
+if not args.standalone and args.flow_solver == "virtualfluids":
     paths["vf_scratch"].mkdir(parents=True, exist_ok=True)
     vf_directory = TemporaryDirectory(prefix=args.turbine + "_", dir=paths["vf_scratch"])
     vf_path = Path(vf_directory.name)
@@ -204,6 +219,13 @@ with clock.time("initialization"):
         ))
         native_model = ("OpenFAST ElastoDyn stiff" if turbine_model.rigid
                         else "OpenFAST BeamDyn flexible")
+    elif args.turbine == "wifi" and args.blade_flexibility == "flexible":
+        from helpers import setup_wifi_flex
+
+        epsilon = flow["smearing_width_per_dx_fine"] * flow["reference_diameter_in_m"] / flow["nodes_per_diameter"]
+        turbines, diameter, local_rotor, local_sections = setup_wifi_flex(
+            paths, turbine, operation, coupling, coupled_path, epsilon)
+        native_model = "wiFI FlexRotor"
     else:
         hubs = make_empty_vector((1,))
         hubs.x[:], hubs.y[:], hubs.z[:] = turbine["origin_in_m"]
@@ -287,49 +309,108 @@ else:
             level=level, min_x=lower_m[0], min_y=lower_m[1], min_z=lower_m[2],
             max_x=upper_m[0], max_y=upper_m[1], max_z=upper_m[2],
         ))
-    config = SimulationConfig(
-        lbm_params=LBMParameters(
-            dx=dx_coarse, dt=coupling.dt_flow_in_s, time_step_level=finest_level,
-            reference_velocity=operation["wind_speed"], density=turbine["density_in_kg_m3"],
-            viscosity=flow["viscosity_in_m2_s"],
-            quadric_limiter_p=flow["quadric_limiter"], quadric_limiter_d=flow["quadric_limiter"],
-            quadric_limiter_m=flow["quadric_limiter"],
-        ),
-        domain=DomainSpec(
-            min_x=minimum[0], min_y=minimum[1], min_z=minimum[2],
-            max_x=maximum[0], max_y=maximum[1], max_z=maximum[2],
-            periodic_x=flow["periodic_x"], periodic_y=flow["periodic_y"], periodic_z=flow["periodic_z"],
-        ),
-        grid_refinements=refinement_regions, t_end=time_stop,
-        initial_condition=UniformIC(velocity_x=operation["wind_speed"]),
-        boundary_conditions=[
-            VelocityBC(side="MX", velocity_x=operation["wind_speed"], velocity_y=0.0, velocity_z=0.0),
-            PressureBC(side="PX"),
-        ],
-        sgs_params=SGSParameters(sgs_model="QR", sgs_constant=flow["sgs_constant"]),
-        wind_farm=ExternalFarmSpec(
-            coupling_package="dynamiks.virtualfluids.helpers",
-            package_params=ActuatorFarmArgs(
-                diameter=diameter, rotor=rotor.tolist(), sections=sections.tolist(),
-                smearing_width=epsilon, level=finest_level,
+    if args.flow_solver == "virtualfluids":
+        config = SimulationConfig(
+            lbm_params=LBMParameters(
+                dx=dx_coarse, dt=coupling.dt_flow_in_s, time_step_level=finest_level,
+                reference_velocity=operation["wind_speed"], density=turbine["density_in_kg_m3"],
+                viscosity=flow["viscosity_in_m2_s"],
+                quadric_limiter_p=flow["quadric_limiter"], quadric_limiter_d=flow["quadric_limiter"],
+                quadric_limiter_m=flow["quadric_limiter"],
             ),
-        ),
-        output=OutputSpec(prefix="uniform_" + args.turbine, output_path=vf_path, probes=[], domain=None),
-    )
+            domain=DomainSpec(
+                min_x=minimum[0], min_y=minimum[1], min_z=minimum[2],
+                max_x=maximum[0], max_y=maximum[1], max_z=maximum[2],
+                periodic_x=flow["periodic_x"], periodic_y=flow["periodic_y"], periodic_z=flow["periodic_z"],
+            ),
+            grid_refinements=refinement_regions, t_end=time_stop,
+            initial_condition=UniformIC(velocity_x=operation["wind_speed"]),
+            boundary_conditions=[
+                VelocityBC(side="MX", velocity_x=operation["wind_speed"], velocity_y=0.0, velocity_z=0.0),
+                PressureBC(side="PX"),
+            ],
+            sgs_params=SGSParameters(sgs_model="QR", sgs_constant=flow["sgs_constant"]),
+            wind_farm=ExternalFarmSpec(
+                coupling_package="dynamiks.virtualfluids.helpers",
+                package_params=ActuatorFarmArgs(
+                    diameter=diameter, rotor=rotor.tolist(), sections=sections.tolist(),
+                    smearing_width=epsilon, level=finest_level,
+                ),
+            ),
+            output=OutputSpec(prefix="uniform_" + args.turbine, output_path=vf_path, probes=[], domain=None),
+        )
 
-    #%% Initialize VirtualFluids before measuring stepping
-    try:
-        with clock.time("initialization"):
-            sim = VirtualFluids_MPI_FlowSimulation(
-                turbines, vf_config=config, coupling=coupling,
-                offset=flow_transform.offset, orientation=flow_transform.orientation,
-                wind_direction=settings["simulation"]["wind_direction_in_deg"],
-            )
-            sim.vf.parameter.set_timestep_out(0)
-            cp.cuda.runtime.deviceSynchronize()
-    except BaseException:
-        turbines.close()
-        raise
+        #%% Initialize VirtualFluids before measuring stepping
+        try:
+            with clock.time("initialization"):
+                sim = VirtualFluids_MPI_FlowSimulation(
+                    turbines, vf_config=config, coupling=coupling,
+                    offset=flow_transform.offset, orientation=flow_transform.orientation,
+                    wind_direction=settings["simulation"]["wind_direction_in_deg"],
+                )
+                sim.vf.parameter.set_timestep_out(0)
+                cp.cuda.runtime.deviceSynchronize()
+        except BaseException:
+            turbines.close()
+            raise
+
+    elif args.flow_solver == "walberla":
+        config = WaLBerlaConfig(
+            dx=dx_fine, dt=coupling.dt_flow_in_s, density=turbine["density_in_kg_m3"],
+            viscosity=flow["viscosity_in_m2_s"], reference_velocity=operation["wind_speed"],
+            smearing_width=epsilon, t_end=time_stop,
+            minimum=minimum.tolist(), maximum=maximum.tolist(),
+            periodic=[flow["periodic_x"], flow["periodic_y"], flow["periodic_z"]],
+            cells_per_block=flow["walberla_cells_per_block"],
+            grid_refinements=[WaLBerlaRefinement(
+                level=region.level,
+                minimum=(region.min_x, region.min_y, region.min_z),
+                maximum=(region.max_x, region.max_y, region.max_z),
+            ) for region in refinement_regions],
+            initial_velocity=(operation["wind_speed"], 0.0, 0.0),
+            inflow_velocity=(operation["wind_speed"], 0.0, 0.0),
+            quadric_limiter=flow["quadric_limiter"], sgs_constant=flow["sgs_constant"],
+            gpu_index=settings["performance"]["gpu_index"],
+        )
+        try:
+            with clock.time("initialization"):
+                sim = WaLBerla_MPI_FlowSimulation(
+                    turbines, walberla_config=config, coupling=coupling,
+                    offset=flow_transform.offset, orientation=flow_transform.orientation,
+                    wind_direction=settings["simulation"]["wind_direction_in_deg"],
+                )
+        except BaseException:
+            turbines.close()
+            raise
+
+    else:
+        config = KynemaConfig(
+            dx=dx_fine, dt=coupling.dt_flow_in_s, density=turbine["density_in_kg_m3"],
+            viscosity=flow["viscosity_in_m2_s"], reference_velocity=operation["wind_speed"],
+            smearing_width=epsilon, t_end=time_stop,
+            minimum=minimum.tolist(), maximum=maximum.tolist(),
+            periodic=[flow["periodic_x"], flow["periodic_y"], flow["periodic_z"]],
+            grid_refinements=[KynemaRefinement(
+                level=region.level,
+                minimum=(region.min_x, region.min_y, region.min_z),
+                maximum=(region.max_x, region.max_y, region.max_z),
+            ) for region in refinement_regions],
+            initial_velocity=(operation["wind_speed"], 0.0, 0.0),
+            inflow_velocity=(operation["wind_speed"], 0.0, 0.0),
+            output_path=run_path / "kynema",
+            gpu_index=settings["performance"]["gpu_index"],
+            **flow["kynema"],
+        )
+        try:
+            with clock.time("initialization"):
+                sim = Kynema_MPI_FlowSimulation(
+                    turbines, kynema_config=config, coupling=coupling,
+                    offset=flow_transform.offset, orientation=flow_transform.orientation,
+                    wind_direction=settings["simulation"]["wind_direction_in_deg"],
+                )
+        except BaseException:
+            turbines.close()
+            raise
 
 #%% Record hardware context and step the simulation
 hardware_info = dict(hardware_type="cpu")
@@ -365,7 +446,7 @@ finally:
     sim.close()
 
 #%% Retain flow logs and discard the temporary initialization grid
-if not args.standalone:
+if not args.standalone and args.flow_solver == "virtualfluids":
     shutil.copytree(vf_path, run_path / "virtualfluids",
                     ignore=shutil.ignore_patterns("*.vtu", "*.pvtu", "*.pvd"))
     vf_directory.cleanup()
@@ -387,7 +468,7 @@ performance = dict(
                   + ", including idle and other processes; meters bracket the timed loop."),
 )
 result = dict(
-    run_id=run_id, turbine=args.turbine, standalone=args.standalone, blade_flexibility=args.blade_flexibility, native_model=native_model,
+    run_id=run_id, turbine=args.turbine, flow_solver=args.flow_solver, standalone=args.standalone, blade_flexibility=args.blade_flexibility, native_model=native_model,
     run_path=str(run_path), inputs=settings, operating_point=operation,
     geometry=(dict(diameter_in_m=diameter) if args.standalone else dict(diameter_in_m=diameter, grid_reference_diameter_in_m=grid_diameter, dx_fine_in_m=dx_fine, smearing_width_in_m=epsilon)),
     hardware=hardware_info,

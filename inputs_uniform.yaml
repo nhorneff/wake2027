@@ -1,3 +1,14 @@
+# Match HAWC2 init_AL: vortex-based missing-induction correction with the same
+# actuator smearing width. This differs from the paper's uncorrected setup.
+# --turbine=wifi uses the wifi-flex worktree mirroring MR 86. FlexRotor uses
+# eight retained modes, residual flexibility and the native modal damping.
+# Bending curvature is assembled in fixed pitching axes; material twist rotates
+# stiffness, inertial offsets and load/motion maps consistently at each station.
+# Structural formulation: mylibrary/coupling/verification/sa2026lbmaeroelasticmodel.pdf,
+# sections 2.2.7-2.3.3. Follow MR 86 for the implemented basis functions.
+# Retain MR 86's undeformed actuator coordinates; elastic velocity and twist
+# enter the aerodynamic loads. Convert native fluid reactions to turbine loads.
+# Use zero gravity from turbine.gravity_in_m_s2, including in the modal model.
 # Uniform IEA 22 MW comparison: prescribed speed/pitch, no gravity, tilt or cone.
 # Coupled providers disable internal induction and tip loss; VF supplies induction.
 # --standalone uses native HAWC2 BEM in uniform wind with the tip-loss setting below.
@@ -31,6 +42,22 @@ flow:
   # Use one physical grid for all native turbine geometries.
   reference_diameter_in_m: 284.0
   nodes_per_diameter: 64
+  # --flow-solver=walberla uses native block refinement and Gaussian projection.
+  # The same SI grid, epsilon, viscosity and coupling clock apply to both solvers.
+  # Native sigma = epsilon/sqrt(2); the normalized projection spans 13 cells.
+  walberla_cells_per_block: [32, 32, 32]
+  # Kynema advances incompressible finite volumes with a composite AMR projection.
+  # All levels use dt_flow. AMD is Kynema's native minimum-dissipation SGS;
+  # its closure differs from VF's QR model. Viscosity below remains kinematic.
+  kynema:
+    turbulence_model: AMDNoTherm
+    sgs_constant: 0.3333333333333333
+    godunov_type: weno_z
+    max_grid_size: 128
+    blocking_factor: 8
+    verbose: -1
+    plot_interval: -1
+    checkpoint_interval: -1
   rotor_center_in_D: [4.0, 4.0, 4.0]
   domain_bounds_in_D: [[0.0, 0.0, 0.0], [8.0, 8.0, 8.0]]
   refinement_extents_in_D: [[[-1.0, -1.0, -1.0], [3.0, 1.0, 1.0]]]
@@ -77,10 +104,16 @@ turbine:
     tip_loss: false
     unsteady_aerodynamics: 4
   wifi:
+    fixed_bending_frame: true
+    smearing_correction: vortex
     hub_points: 0
     tower_points: 0
     initial_azimuth_in_deg: 0.0
     apply_decambering_correction: false
+    flex_rotor:
+      maximum_structural_timestep: 0.001
+      non_circulatory_terms: true
+      include_torsion: true
 performance:
   gpu_index: 0
   sample_interval_in_s: 1.0

@@ -1,15 +1,7 @@
 raw
 post/data
 __pycache__
-/raw/
-
-/raw/
-
-# Simulation data, archives, and Python caches
-/raw/
-**/precursor_data/
-*.zip
 *.nc
 *.fp
-__pycache__/
-*.pyc
+*.zip
+kynema_setup_torque2026

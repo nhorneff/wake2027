@@ -55,3 +55,47 @@ turbulent_map_subplot_width = (settings.column_width - turbulent_map_margins["le
                                - turbulent_map_margins["right"] - subplot_gaps["horizontal"]) / 2
 
 turbulent_rotor_marker = {"color": "white", "linestyle": "--", "linewidth": 0.8}
+
+# Present waLBerla coupling alongside the existing flexible HAWC2 cases.
+colors["walberla_hawc2_flexible"] = "#B59ACB"
+labels["walberla_hawc2_flexible"] = "waLBerla–HAWC2"
+linestyles["walberla_hawc2_flexible"] = "-."
+
+# WiFi-Flex uses the same style across all three inflow cases.
+colors["wifi_flexible"] = colors["wifi_stiff"]
+labels["wifi_flexible"] = "VF–WiFi-Flex"
+linestyles["wifi_flexible"] = "-"
+markers["wifi_flexible"] = "8"
+shear_labels["wifi_flexible"] = labels["wifi_flexible"]
+turbulent_colors["vf-wifi-flex"] = colors["wifi_flexible"]
+turbulent_labels["vf-wifi-flex"] = labels["wifi_flexible"]
+turbulent_linestyles["vf-wifi-flex"] = linestyles["wifi_flexible"]
+
+shear_labels["walberla_hawc2_flexible"] = "waLBerla–HAWC2"
+
+turbulent_colors["wb-h2"] = colors["walberla_hawc2_flexible"]
+turbulent_labels["wb-h2"] = labels["walberla_hawc2_flexible"]
+turbulent_linestyles["wb-h2"] = linestyles["walberla_hawc2_flexible"]
+
+markers["walberla_hawc2_flexible"] = "X"
+
+colors["walberla_hawc2_stiff"] = colors["walberla_hawc2_flexible"]
+labels["walberla_hawc2_stiff"] = "waLBerla–HAWC2 stiff"
+linestyles["walberla_hawc2_stiff"] = "--"
+markers["walberla_hawc2_stiff"] = "h"
+
+# Kynema uses the same style for every uniform comparison panel.
+for flexibility, line, marker in (("stiff", "--", "P"), ("flexible", "-", "p")):
+    key = "kynema_hawc2_" + flexibility
+    colors[key] = "#CC9BB4"
+    labels[key] = "Kynema–HAWC2" + (" stiff" if flexibility == "stiff" else "")
+    linestyles[key] = line
+    markers[key] = marker
+
+# Isolated flexible turbine costs; preserve each provider's publication color.
+profiling_colors = {"hawc2": colors["hawc2_flexible"],
+                    "openfast": colors["openfast_flexible"],
+                    "wifi": colors["wifi_flexible"]}
+profiling_labels = {"hawc2": "HAWC2", "openfast": "OpenFAST", "wifi": "wiFI Flex"}
+profiling_ticks = {"hawc2": "H2", "openfast": "OF", "wifi": "wiFI"}
+profiling_bar_width = 0.65

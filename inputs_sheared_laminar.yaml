@@ -1,3 +1,14 @@
+# Match HAWC2 init_AL: vortex-based missing-induction correction with the same
+# actuator smearing width. This differs from the paper's uncorrected setup.
+# --turbine=wifi uses the wifi-flex worktree mirroring MR 86. FlexRotor uses
+# eight retained modes, residual flexibility and the native modal damping.
+# Bending curvature is assembled in fixed pitching axes; material twist rotates
+# stiffness, inertial offsets and load/motion maps consistently at each station.
+# Structural formulation: mylibrary/coupling/verification/sa2026lbmaeroelasticmodel.pdf,
+# sections 2.2.7-2.3.3. Follow MR 86 for the implemented basis functions.
+# Retain MR 86's undeformed actuator coordinates; elastic velocity and twist
+# enter the aerodynamic loads. Convert native fluid reactions to turbine loads.
+# Use zero gravity from turbine.gravity_in_m_s2, including in the modal model.
 # Flexible IEA 22 MW: HAWC2 BEM versus VF–HAWC2, both for 200 s.
 # Use the precursor notebook's unscaled log-space fitted power law in both solvers.
 # Preserve the uniform case's nominal 11 m/s prescribed speed/pitch and zero
@@ -15,6 +26,7 @@
 # Native BEM includes tip loss; VF supplies induction for the actuator-line case.
 # Stepping time/energy use the same scope as 01_run_uniform.py.
 paths:
+  wifi_model: ../reference_repos/IEA-22-280-RWT/windIO/IEA-22-280-RWT.yaml
   hawc2_model: ../reference_repos/IEA-22-280-RWT/HAWC2/IEA-22-280-RWT-Monopile
   reference: ../dynamiks/docs/notebooks/fast_actuator_line/data/steady_states/HAWC2/iea-22-280-rwt-steady-states-hawc2.yaml
   raw: raw/sheared_laminar
@@ -34,17 +46,21 @@ coupling:
 flow:
   reference_diameter_in_m: 284.0
   nodes_per_diameter: 64
+  # Native blocks divide the same 256 x 256 x 92 coarse cells.
+  walberla_cells_per_block: [32, 32, 46]
+  walberla_sgs_constant: 0.0
   rotor_center_in_D:
   - 4.0
   - 4.0
   - 4.0
+  # 816.5 m = 92 coarse cells: shared top aligned for native block refinement.
   domain_bounds_in_D:
   - - 0.0
     - 0.0
     - 0.0
   - - 8.0
     - 8.0
-    - 2.816901408450704
+    - 2.875
   refinement_extents_in_D:
   - - - -1.0
       - -1.0
@@ -115,6 +131,17 @@ turbine:
     - 0.0
     - 1.0
   hawc2_deflection_body: blade1
+  wifi:
+    fixed_bending_frame: true
+    smearing_correction: vortex
+    hub_points: 0
+    tower_points: 0
+    initial_azimuth_in_deg: 0.0
+    apply_decambering_correction: false
+    flex_rotor:
+      maximum_structural_timestep: 0.001
+      non_circulatory_terms: true
+      include_torsion: true
   hawc2:
     master_htc: htc/iea_22mw_rwt_steps.htc
     initial_condition: 1
