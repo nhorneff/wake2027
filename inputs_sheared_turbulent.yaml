@@ -1,3 +1,14 @@
+# Match HAWC2 init_AL: vortex-based missing-induction correction with the same
+# actuator smearing width. This differs from the paper's uncorrected setup.
+# --turbine=wifi uses the wifi-flex worktree mirroring MR 86. FlexRotor uses
+# eight retained modes, residual flexibility and the native modal damping.
+# Bending curvature is assembled in fixed pitching axes; material twist rotates
+# stiffness, inertial offsets and load/motion maps consistently at each station.
+# Structural formulation: mylibrary/coupling/verification/sa2026lbmaeroelasticmodel.pdf,
+# sections 2.2.7-2.3.3. Follow MR 86 for the implemented basis functions.
+# Retain MR 86's undeformed actuator coordinates; elastic velocity and twist
+# enter the aerodynamic loads. Convert native fluid reactions to turbine loads.
+# Use zero gravity from turbine.gravity_in_m_s2, including in the modal model.
 # Case 3: solver 3, flexible blades and rigid support/drivetrain bodies.
 # Report Table 7, 11 m/s row: prescribed 6.77094 rpm, pitch 2.42859 deg.
 # Retain the uniform/sheared comparison's zero gravity, tilt and cone.
@@ -21,6 +32,7 @@
 # Keep all samples for later DEL processing; discard startup (200 s for fatigue)
 # consistently in both cases and choose fatigue exponent/reference cycles then.
 paths:
+  wifi_model: ../reference_repos/IEA-22-280-RWT/windIO/IEA-22-280-RWT.yaml
   hawc2_model: ../reference_repos/IEA-22-280-RWT/HAWC2/IEA-22-280-RWT-Monopile
   precursor_manifest: raw/precursor.yaml
   raw: raw/sheared_turbulent
@@ -43,6 +55,9 @@ inflow:
 flow:
   reference_diameter_in_m: 284.0
   dx_coarse_in_m: 10.0
+  # These native blocks divide the same 300 x 512 x 80 coarse lattice.
+  walberla_cells_per_block: [50, 64, 20]
+  walberla_gpu_index: 0
   rotor_center_in_m: [560.0, 2560.0, 170.0]
   domain_bounds_in_m: [[0.0, 0.0, 0.0], [3000.0, 5120.0, 800.0]]
   refinement_extents_in_D: [[[-1.0, -1.25, -0.55], [7.0, 1.25, 1.0]]]
@@ -62,7 +77,19 @@ turbine:
   gravity_in_m_s2: 0.0
   origin_in_m: [0.0, 0.0, 0.0]
   h2_orientation: [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]]
+  wifi_orientation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
   blade_bodies: [blade1, blade2, blade3]
+  wifi:
+    fixed_bending_frame: true
+    smearing_correction: vortex
+    hub_points: 0
+    tower_points: 0
+    initial_azimuth_in_deg: 0.0
+    apply_decambering_correction: false
+    flex_rotor:
+      maximum_structural_timestep: 0.001
+      non_circulatory_terms: true
+      include_torsion: true
   hawc2:
     master_htc: htc/iea_22mw_rwt_steps.htc
     initial_condition: 1
@@ -89,8 +116,8 @@ standalone:
 # Save whole-interval per-blade DELs separately. Neither spread estimates
 # independent-seed uncertainty, and this short record is not a fatigue study.
 post:
-  case_order: [hawc2, vf-h2]
-  wake_cases: [vf-h2]
+  case_order: [hawc2, vf-h2, vf-wifi-flex, wb-h2]
+  wake_cases: [vf-h2, vf-wifi-flex, wb-h2]
   fatigue:
     time_start_in_s: 200.0
     time_stop_in_s: 500.0
