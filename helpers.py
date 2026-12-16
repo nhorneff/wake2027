@@ -11,11 +11,7 @@ import sympy as sp
 import tables
 import yaml
 
-from eddyson.io.json import write_json
 from dynamiks.wind_turbines.wifi_windturbine import WiFIWindTurbines
-from wiFI.aerodynamics import AerodynamicLoads, VortexBasedSmearingCorrection
-from wiFI.aeroelastics import FlexRotor
-from wiFI.aeroelastics.flex_rotor import generate_bardell_functions
 from wiFI.controller.base_controller import ConstantController
 from wiFI.logger import Logger, LoggerConfig, LogVariable
 from wiFI.turbine import create_turbine_from_windio
@@ -23,10 +19,40 @@ from wiFI.turbine_geometry import Geometry
 from wiFI.utils.common import make_empty_gpu_vector, make_empty_vector
 
 
+class CouplingDiagnostics:
+    """Record native sampled velocities and applied SI point forces at exchanges."""
+
+    def __init__(self, filename, native_force_integral=None):
+        self.filename = filename
+        self.native_force_integral = native_force_integral
+        self.samples = {key: [] for key in (
+            "time_in_s", "point_position_in_m", "point_force_on_fluid_in_N",
+            "section_velocity_in_m_s", "hub_velocity_in_m_s")}
+        if native_force_integral is not None:
+            self.samples["native_integrated_force_in_N"] = []
+
+    def __call__(self, flow):
+        rotor, sections = flow.windTurbines.get_aerosection_positions()
+        forces = -np.asarray(flow.windTurbines.get_aerosection_forces()) * flow.section_widths[None, ...]
+        sample = dict(time_in_s=flow.time, point_position_in_m=(rotor[:, :, None, None] + sections).copy(),
+                      point_force_on_fluid_in_N=forces.copy(),
+                      section_velocity_in_m_s=np.asarray(flow.tuvw[2]).copy(),
+                      hub_velocity_in_m_s=np.asarray(flow.tuvw[1]).copy())
+        if self.native_force_integral is not None:
+            sample['native_integrated_force_in_N'] = self.native_force_integral()
+        for key, value in sample.items():
+            self.samples[key].append(value)
+
+    def close(self):
+        np.savez_compressed(self.filename, **{key: np.asarray(value) for key, value in self.samples.items()})
+
+
 class ElasticRootMoments:
     """Elastic EI curvature/GJ twist-gradient reactions, including residual modes."""
 
     def __init__(self, force, loads, geometry):
+        from wiFI.aeroelastics.flex_rotor import generate_bardell_functions
+
         self.force, self.loads, self.geometry = force, loads, geometry
         model = force.modal_model
         count = model.n_analysis_functions
@@ -77,6 +103,10 @@ class SmearingVelocities:
 
 
 def setup_wifi_flex(paths, turbine, operation, coupling, coupled_path, smearing_width):
+    from eddyson.io.json import write_json
+    from wiFI.aerodynamics import AerodynamicLoads, VortexBasedSmearingCorrection
+    from wiFI.aeroelastics import FlexRotor
+
     hubs = make_empty_vector((1,))
     hubs.x[:], hubs.y[:], hubs.z[:] = turbine['origin_in_m']
     model = create_turbine_from_windio(

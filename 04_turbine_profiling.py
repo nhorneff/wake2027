@@ -1,10 +1,11 @@
 #%% Imports
-"""Run: python3 wake2027/B1_turbine_profiling.py [--time-stop=10].
+"""Run: python3 wake2027/04_turbine_profiling.py [--iterations=1000].
 Inputs: inputs_turbine_profiling.yaml, referencing inputs_uniform.yaml;
 select another profiling YAML with --inputs=/path/to/inputs.yaml.
 """
 
 import argparse
+from contextlib import nullcontext
 from copy import deepcopy
 from datetime import datetime, timezone
 from importlib.machinery import ModuleSpec
@@ -19,7 +20,7 @@ from time import perf_counter
 script_path = Path(__file__).resolve()
 sys.modules["__main__"].__spec__ = ModuleSpec("__main__", loader=None)
 workspace = script_path.parents[1]
-sys.path[:0] = [str(workspace / "reference_repos/wifi-flex/src"),
+sys.path[:0] = [str(workspace), str(workspace / "reference_repos/wifi-flex/src"),
                 str(workspace / "reference_repos/eddyson/src")]
 
 import cupy as cp
@@ -36,17 +37,21 @@ from dynamiks.wind_turbines.hawc2_windturbine import ALCoupling, HAWC2WindTurbin
 from dynamiks.wind_turbines.openfast_model import OpenFASTTurbineModel
 from dynamiks.wind_turbines.openfast_windturbine import OpenFASTWindTurbines
 from eddyson.io.json import write_json
+from eddyson.performance.cpu import cpu_energy_meter
+from eddyson.performance.gpu import gpu_energy_meter
+from eddyson.performance.metrics import compute_metrics
+from tqdm.auto import tqdm
 from helpers import setup_wifi_flex
 
 #%% Profiling inputs and operating point
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--inputs", type=Path, default=script_path.with_name("inputs_turbine_profiling.yaml"))
-parser.add_argument("--time-stop", type=float, help="Override the measured duration in seconds")
+parser.add_argument("--iterations", type=int, help="Override the number of measured kernel calls")
 args = parser.parse_args()
 inputs_file = args.inputs.resolve()
 profile = yaml.safe_load(inputs_file.read_text())
-if args.time_stop is not None:
-    profile["simulation"]["time_stop_in_s"] = args.time_stop
+if args.iterations is not None:
+    profile["simulation"]["iterations"] = args.iterations
 base_file = (inputs_file.parent / profile["base_inputs"]).resolve()
 settings = yaml.safe_load(base_file.read_text())
 paths = {name: (base_file.parent / value).resolve() for name, value in settings["paths"].items()}
@@ -57,9 +62,8 @@ operation = next(case["configuration"] for case in reference_cases
 turbine = settings["turbine"]
 flow = settings["flow"]
 epsilon = flow["smearing_width_per_dx_fine"] * flow["reference_diameter_in_m"] / flow["nodes_per_diameter"]
-measured_time = profile["simulation"]["time_stop_in_s"]
+iterations = profile["simulation"]["iterations"]
 warmup_time = profile["simulation"]["warmup_in_s"]
-time_stop = warmup_time + measured_time
 run_id = datetime.now(timezone.utc).strftime("%Y%m%dt%H%M%S_%fz")
 run_path = raw_path / run_id
 run_path.mkdir(parents=True)
@@ -78,6 +82,9 @@ results = dict(run_id=run_id, run_path=str(run_path), inputs=profile, base_input
 #%% Flexible turbine providers, from established solvers to the modal model
 for model_name, model_inputs in profile["models"].items():
     coupling = SerialCouplingParameters(**model_inputs["coupling"])
+    warmup_steps = round(warmup_time / coupling.dt_coupling_in_s)
+    measured_time = iterations * coupling.dt_coupling_in_s
+    time_stop = round((warmup_steps + iterations) * coupling.dt_coupling_in_s, 12)
     coupled_path = run_path / model_name / "turbine"
     coupled_path.mkdir(parents=True)
     initialization_start = perf_counter()
@@ -169,19 +176,33 @@ for model_name, model_inputs in profile["models"].items():
     cp.cuda.runtime.deviceSynchronize()
     initialization_time = perf_counter() - initialization_start
     durations = []
-    print(f"{native_model}: warmup {warmup_time:g} s, profile {measured_time:g} s", flush=True)
+    print(f"{native_model}: warmup {warmup_steps} calls, profile {iterations} calls ({measured_time:g} s)", flush=True)
     try:
-        sim.run(warmup_time)
+        sim.run(round(warmup_steps * sim.dt, 12))
         cp.cuda.runtime.deviceSynchronize()
-        # Synchronize wiFI per exchange so device work is included in wall time.
-        for _ in range(round(measured_time / sim.dt)):
-            sim.time = np.round(sim.time + sim.dt, 6)
-            sim.tuvw = (sim.time, hub_velocities, section_velocities)
-            start = perf_counter()
-            turbines.step(sim)
-            if model_name == "wifi":
-                cp.cuda.runtime.deviceSynchronize()
-            durations.append(perf_counter() - start)
+        measurement = profile["performance"]
+        cpu_meter = cpu_energy_meter(
+            sample_interval_s=measurement["sample_interval_in_s"],
+            allow_sudo_fallback=measurement["allow_sudo_rapl_read"],
+            output_path=coupled_path.parent / "power_cpu.csv",
+        )
+        gpu_meter = None if model_name != "wifi" else gpu_energy_meter(
+            gpu_index=measurement["gpu_index"], sample_interval_s=measurement["sample_interval_in_s"],
+            output_path=coupled_path.parent / "power_gpu.csv",
+        )
+        with cpu_meter, (nullcontext() if gpu_meter is None else gpu_meter):
+            progress = tqdm(range(iterations), desc=model_name)
+            stepping_start = perf_counter()
+            # Synchronize wiFI per exchange so device work is included in wall time.
+            for _ in progress:
+                sim.time = np.round(sim.time + sim.dt, 6)
+                sim.tuvw = (sim.time, hub_velocities, section_velocities)
+                start = perf_counter()
+                turbines.step(sim)
+                if model_name == "wifi":
+                    cp.cuda.runtime.deviceSynchronize()
+                durations.append(perf_counter() - start)
+            stepping_time = perf_counter() - stepping_start
         final_power = turbines.power()
         final_forces = turbines.get_aerosection_forces()
     finally:
@@ -191,26 +212,44 @@ for model_name, model_inputs in profile["models"].items():
     total = sum(durations)
     result = dict(
         native_model=native_model, blade_flexibility="flexible", flow_solver="dummy",
-        initialization_in_s=initialization_time, warmup_in_s=warmup_time,
+        initialization_in_s=initialization_time, warmup_in_s=warmup_steps * sim.dt,
         simulated_time_in_s=measured_time, final_time_in_s=sim.time,
         turbine_final_time_in_s=float(turbines.time),
         coupling=deepcopy(model_inputs["coupling"]), native_dt_in_s=native_dt,
         structural_dt_in_s=structural_dt, number_of_exchanges=len(durations),
         kernel_total_in_s=total, kernel_wall_seconds_per_simulated_second=total / measured_time,
         mean_kernel_per_exchange_in_s=float(np.mean(durations)),
+        std_kernel_per_exchange_in_s=float(np.std(durations, ddof=1)),
+        std_kernel_wall_seconds_per_simulated_second=float(np.std(durations, ddof=1)) / sim.dt,
         median_kernel_per_exchange_in_s=float(np.median(durations)),
         p95_kernel_per_exchange_in_s=float(np.percentile(durations, 95)),
         kernel_duration_per_exchange_in_s=durations,
         final_power_in_W=final_power, maximum_final_section_force_in_N_m=float(np.max(np.abs(final_forces))),
     )
+    gpu_energy = 0.0 if gpu_meter is None else gpu_meter.energy_kwh
+    result["hardware"] = dict(hardware_type="cpu" if gpu_meter is None else "cpu + gpu")
+    result["performance"] = dict(
+        t2s_in_s=stepping_time, simulated_time_in_s=measured_time,
+        number_of_iterations=len(durations),
+        mean_t2s_per_exchange_in_s=stepping_time / len(durations),
+        mean_e2s_per_exchange_in_kwh=(cpu_meter.energy_kwh + gpu_energy) / len(durations),
+        e2s_in_kwh=cpu_meter.energy_kwh + gpu_energy,
+        cpu_energy_in_kwh=cpu_meter.energy_kwh, gpu_energy_in_kwh=gpu_energy,
+        timing_scope="Turbine step loop, including dummy-clock updates, progress and GPU synchronization; excludes setup, warmup and finalization.",
+        energy_scope="CPU packages (RAPL)" + (" + GPU board (sampled power)" if gpu_meter is not None else "")
+                     + "; includes idle and other processes, without idle subtraction; meters bracket the timed loop.",
+    )
+    result["metrics"] = compute_metrics(result)
     results["models"][model_name] = result
     write_json(run_path / "profiling.json", results)
-    print(f"{model_name}: {total / measured_time:.4f} wall s / simulated s", flush=True)
+    print(f"{model_name}: mean {np.mean(durations):.6g} +/- {np.std(durations, ddof=1):.6g} s/call; "
+          f"{total / measured_time:.4f} wall s / simulated s", flush=True)
 
 #%% Publish only the completed comparison
 reference = results["models"][profile["reference_model"]]["kernel_wall_seconds_per_simulated_second"]
 for result in results["models"].values():
     result["relative_kernel_cost"] = result["kernel_wall_seconds_per_simulated_second"] / reference
+    result["relative_kernel_cost_std"] = result["std_kernel_wall_seconds_per_simulated_second"] / reference
 write_json(run_path / "profiling.json", results)
 write_json(raw_path / "latest.json", dict(run_path=str(run_path)))
 print(f"Completed profiling: {run_path}")
