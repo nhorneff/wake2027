@@ -1,6 +1,6 @@
 #%% Imports
 """Run: python3 wake2027/01_run_uniform.py --solver=VF-H2 --blade=flex.
-Inputs: inputs_uniform.yaml, or --inputs=/path/to/inputs.yaml.
+Inputs: 01_inputs_uniform.yaml, or --inputs=/path/to/inputs.yaml.
 Use --help for supported solver and blade names.
 """
 
@@ -25,7 +25,7 @@ sys.modules["__main__"].__spec__ = ModuleSpec("__main__", loader=None)
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--solver", required=True, choices=case_solvers["uniform"])
 parser.add_argument("--blade", required=True, choices=blade_options)
-parser.add_argument("--inputs", type=Path, default=script_path.with_name("inputs_uniform.yaml"))
+parser.add_argument("--inputs", type=Path, default=script_path.with_name("01_inputs_uniform.yaml"))
 args = parser.parse_args()
 if args.blade not in case_blades["uniform"][args.solver]:
     parser.error(args.solver + " supports --blade=" + ", ".join(case_blades["uniform"][args.solver]) + " for this case")
@@ -70,6 +70,7 @@ from dynamiks.wind_turbines.hawc2_standalone import HAWC2Standalone, HAWC2Standa
 from dynamiks.wind_turbines.hawc2_windturbine import ALCoupling, HAWC2WindTurbines
 from dynamiks.wind_turbines.wifi_windturbine import WiFIWindTurbines
 from dynamiks.wind_turbines.openfast_model import OpenFASTTurbineModel
+from dynamiks.wind_turbines.openfast_standalone import OpenFASTStandaloneFlowSimulation
 from dynamiks.wind_turbines.openfast_windturbine import OpenFASTWindTurbines
 
 workspace = script_path.parents[1]
@@ -185,6 +186,8 @@ with clock.time("initialization"):
     elif args.turbine == "openfast":
         native_settings = turbine["openfast"].copy()
         native_substeps = native_settings.pop("substeps_per_turbine_step")
+        if args.standalone:
+            native_settings.update(turbine["openfast_standalone"])
         turbine_model = OpenFASTTurbineModel(
             model_path=paths["openfast_model"],
             case_name="coupled",
@@ -202,9 +205,10 @@ with clock.time("initialization"):
             rigid=args.blade_flexibility == "stiff",
             **native_settings,
         )
-        input_file = turbine_model.write(coupled_path / "model", external_inflow=True)
+        input_file = turbine_model.write(coupled_path / "model", external_inflow=not args.standalone)
         turbines = OpenFASTWindTurbines(
             paths["openfast_library"], [turbine_model], [input_file],
+            external_inflow=not args.standalone,
             x=[turbine["origin_in_m"][0]], y=[turbine["origin_in_m"][1]], z=[turbine["origin_in_m"][2]],
             orientation=np.asarray(turbine["openfast_orientation"]),
         )
@@ -220,6 +224,8 @@ with clock.time("initialization"):
         ))
         native_model = ("OpenFAST ElastoDyn stiff" if turbine_model.rigid
                         else "OpenFAST BeamDyn flexible")
+        if args.standalone:
+            native_model += " standalone BEM"
     elif args.turbine == "wifi" and args.blade_flexibility == "flexible":
         from helpers import setup_wifi_flex
 
@@ -280,7 +286,9 @@ with clock.time("initialization"):
 #%% Initialize the standalone clock or the coupled flow solver
 if args.standalone:
     with clock.time("initialization"):
-        sim = HAWC2StandaloneFlowSimulation(
+        standalone_simulation = (OpenFASTStandaloneFlowSimulation if args.turbine == "openfast"
+                                 else HAWC2StandaloneFlowSimulation)
+        sim = standalone_simulation(
             turbines, velocity=operation["wind_speed"], dt=coupling.dt_coupling_in_s,
             time_stop=time_stop, wind_direction=settings["simulation"]["wind_direction_in_deg"],
         )
