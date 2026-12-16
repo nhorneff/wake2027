@@ -11,8 +11,9 @@
 # Use zero gravity from turbine.gravity_in_m_s2, including in the modal model.
 # Flexible IEA 22 MW: HAWC2 BEM versus VF–HAWC2, both for 200 s.
 # Use the precursor notebook's unscaled log-space fitted power law in both solvers.
-# Preserve the uniform case's nominal 11 m/s prescribed speed/pitch and zero
-# gravity, tilt and cone to isolate shear. The fit supplies the actual hub speed.
+# Preserve the uniform case's nominal 11 m/s prescribed speed/pitch, zero
+# gravity and reference geometry (6 deg tilt, 4 deg cone).
+# The fit supplies the actual hub speed.
 # VF: steady power-law inlet/initial field, lateral periodicity, slip ground/top,
 # no SGS, pressure forcing or imposed fluctuations. Hub is at the fitted height.
 # VF uses pyfluids PowerLawIC and PowerLawVelocityBC. HAWC2 uses native
@@ -44,6 +45,10 @@ coupling:
   n_flow_steps_per_coupling: 1
   n_turbine_steps_per_coupling: 2
 flow:
+  # Review: preserve this case's fitted power law, no SGS and slip ground/top.
+  # Lutz's rough wall, AMD and turbulent replay belong to the turbulent case.
+  # dt=0.02 s moves the tip ~2.014 m < dx_fine=4.4375 m; epsilon~2 dx.
+  # Kynema shear/replay is not exposed by the current uniform-only binding.
   reference_diameter_in_m: 284.0
   nodes_per_diameter: 64
   # Native blocks divide the same 256 x 256 x 92 coarse cells.
@@ -82,10 +87,10 @@ turbine:
   blade_bodies: [blade1, blade2, blade3]
   density_in_kg_m3: 1.225
   aerodynamic_sections_per_blade: 64
-  tilt_in_deg: 0.0
+  tilt_in_deg: 6.0
   yaw_in_deg: 0.0
-  cone_in_deg: 0.0
-  gravity_in_m_s2: 0.0
+  cone_in_deg: 4.0
+  gravity_in_m_s2: 9.81
   origin_in_m:
   - 0.0
   - 0.0
@@ -176,3 +181,9 @@ post:
   png_dpi: 300
   additional_blade_span_fractions:
   - 0.9
+
+# Sample the actual coupling exchange to diagnose inflow and load offsets.
+# Point forces are fluid reactions in N; section velocities use native flow axes.
+# Kynema also records the composite AMR force integral, excluding covered cells.
+debug:
+  coupling_sample_interval_in_s: 1.0

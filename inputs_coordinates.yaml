@@ -1,0 +1,11 @@
+# Reference body-frame illustration. Physical yaw, tilt and cone are read
+# from the study; rotor phase and pitch below only select the drawn pose.
+paths:
+  study: inputs_uniform.yaml
+  turbine_stl: stl/iea22mw_case_3_2_wt0_t0_qblade_turbine_without_yellow.stl
+  blade_stl: stl/iea22mw_turbine_blade_from_qblade.stl
+  windio: ../reference_repos/IEA-22-280-RWT/windIO/IEA-22-280-RWT.yaml
+  htc: ../reference_repos/IEA-22-280-RWT/HAWC2/IEA-22-280-RWT-Monopile/htc/iea_22mw_rwt_steps.htc
+illustration:
+  azimuth_in_deg: 140.0
+  pitch_in_deg: 0.0

@@ -103,6 +103,7 @@ run_path = paths["raw"] / run_key / run_id
 coupled_path = run_path / "turbine"
 coupled_path.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(inputs_file, run_path / "inputs.yaml")
+shutil.copyfile(script_path, run_path / script_path.name)
 shutil.copyfile(paths["reference"], run_path / "reference.yaml")
 if not args.standalone and args.flow_solver == "virtualfluids":
     paths["vf_scratch"].mkdir(parents=True, exist_ok=True)
@@ -412,6 +413,17 @@ else:
             turbines.close()
             raise
 
+#%% Record the exchanged velocities and fluid reactions
+if not args.standalone:
+    from helpers import CouplingDiagnostics
+
+    diagnostics = CouplingDiagnostics(
+        run_path / "coupling_diagnostics.npz",
+        native_force_integral=sim.kynema.integrated_force if args.flow_solver == "kynema" else None,
+    )
+    # Record before turbine handlers advance to the next load/geometry state.
+    sim.step_handlers.insert(0, ((0.0, settings["debug"]["coupling_sample_interval_in_s"]), diagnostics))
+
 #%% Record hardware context and step the simulation
 hardware_info = dict(hardware_type="cpu")
 if not args.standalone:
@@ -443,7 +455,11 @@ try:
                 cp.cuda.runtime.deviceSynchronize()
 finally:
     # Native output flushing and solver destruction are outside both meters.
-    sim.close()
+    try:
+        sim.close()
+    finally:
+        if not args.standalone:
+            diagnostics.close()
 
 #%% Retain flow logs and discard the temporary initialization grid
 if not args.standalone and args.flow_solver == "virtualfluids":

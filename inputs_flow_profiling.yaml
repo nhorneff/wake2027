@@ -1,0 +1,37 @@
+# Profile native flow advancement on the uniform benchmark's grid, without
+# turbines, actuator forces, velocity interpolation, probes or field output.
+# VF and waLBerla calls advance one finest-grid step and any due parent levels;
+# Kynema advances all AMR levels with one physical timestep. The native calls
+# are the same ones used by the DYNAMIKS advance_flow adapters.
+# Synchronize after each measured call so wall time includes completed GPU work.
+# Warm up for warmup_in_s rounded to a whole native step, then measure exactly
+# iterations consecutive calls per solver. Pending coarse steps are completed
+# after measurement. Setup, warmup and finalization are excluded from costs.
+# Archive all durations and their mean and sample standard deviation (ddof=1).
+# Normalize each duration by native dt before comparing per simulated second;
+# bar heights and +/- one standard deviation use the VirtualFluids mean as
+# the common reference. Variation includes the different parent-level work.
+# E2S/T2S points show loop averages per simulated second, without error bars.
+# Energy is integrated over the whole loop, not resolved per native call.
+# CPU package and GPU board energy include idle and other processes without
+# idle subtraction. QR (LBM) and AMD (Kynema) retain the uniform case's closures;
+# equal grid spacing and dt do not establish equal accuracy.
+base_inputs: inputs_uniform.yaml
+raw_path: raw/flow_profiling
+# VF writes an initial grid; discard it after retaining logs and parameters.
+scratch_path: /dev/shm/wake2027_flow_profiling
+reference_model: virtualfluids
+simulation:
+  iterations: 1000
+  warmup_in_s: 1.0
+models:
+  virtualfluids:
+    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
+  walberla:
+    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
+  kynema:
+    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
+performance:
+  gpu_index: 0
+  sample_interval_in_s: 0.1
+  allow_sudo_rapl_read: true

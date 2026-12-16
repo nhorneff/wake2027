@@ -304,6 +304,17 @@ else:
         recorder = WaLBerlaProbeRecorder(sim.walberla, [probe.model_dump() for probe in probes], dx_fine, vf_path / 'probes')
         sim.add_step_handlers(recorder)
 
+#%% Record the exchanged velocities and fluid reactions
+if not args.standalone:
+    from helpers import CouplingDiagnostics
+
+    diagnostics = CouplingDiagnostics(
+        run_path / "coupling_diagnostics.npz",
+        native_force_integral=sim.kynema.integrated_force if args.flow_solver == "kynema" else None,
+    )
+    # Record before turbine handlers advance to the next load/geometry state.
+    sim.step_handlers.insert(0, ((0.0, settings["debug"]["coupling_sample_interval_in_s"]), diagnostics))
+
 #%% Run and flush native blade-root time series
 metadata = dict(solver=solver, flow_solver=args.flow_solver, turbine=args.turbine, standalone=args.standalone,
                 time_stop_in_s=time_stop, operating_point=operation,
@@ -321,7 +332,11 @@ started = perf_counter()
 try:
     sim.run(time_stop, verbose=1)
 finally:
-    sim.close()
+    try:
+        sim.close()
+    finally:
+        if not args.standalone:
+            diagnostics.close()
     if not args.standalone and args.flow_solver == 'walberla':
         recorder.close()
 

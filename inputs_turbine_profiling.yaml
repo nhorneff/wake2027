@@ -14,11 +14,20 @@
 # must be checked separately with timestep refinement and load/deflection errors;
 # neither a common exchange interval nor this short timing run establishes it.
 # Change each model's coupling below for a separate, archived timestep study.
+# E2S uses CPU package energy for HAWC2/OpenFAST and CPU + GPU board energy
+# for wiFI, including idle and other processes, without idle subtraction.
+# T2S and E2S bracket the complete measured step loop after warmup.
+# Measure exactly iterations calls of turbines.step per provider after warmup.
+# Each call advances one coupling interval, including native turbine substeps.
+# Archive all durations and their mean and sample standard deviation (ddof=1).
+# Bar heights show mean costs with +/- one standard deviation, both divided
+# by the reference mean. E2S/T2S points show loop averages per simulated second;
+# sampled energy is integrated over the whole loop, not measured per call.
 base_inputs: inputs_uniform.yaml
 raw_path: raw/turbine_profiling
 reference_model: hawc2
 simulation:
-  time_stop_in_s: 50.0
+  iterations: 1000
   warmup_in_s: 1.0
 models:
   hawc2:
@@ -27,3 +36,7 @@ models:
     coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
   wifi:
     coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
+performance:
+  gpu_index: 0
+  sample_interval_in_s: 0.1
+  allow_sudo_rapl_read: true
