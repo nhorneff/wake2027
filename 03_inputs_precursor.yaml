@@ -1,9 +1,10 @@
 hub_height_in_m: &hub_height 170.0
 simulation:
-  t_end: &end 10000.0
+  t_end: &end 30000.0
   lbm_params:
     dx: 10.0
-    Ma: 0.1
+    # Match the VF successor's coarse step (fine AL grid: 0.02 s).
+    dt: 0.04
     reference_velocity: &reference_velocity 11.0
     density: 1.0
     viscosity: 1.56e-5
@@ -59,14 +60,16 @@ simulation:
   output:
     prefix: iea22mw_rated_precursor
     output_path: raw/precursor
-    max_disk_usage_gib: 50.0
-    min_free_disk_gib: 10.0
+    # Native populations ~26.55 GB + compact velocities ~3.4 GB + diagnostics.
+    # The 30 GB limit concerns populations; Emily receives only velocity.nc.
+    max_disk_usage_gib: 32.0
+    min_free_disk_gib: 5.0
     storage_check_interval: 1.0
     probes:
       - type: planar_average
         name: &profile_probe planes/vertical_mean
         averaging_start: &diagnostic_start 0.0
-        temporal_averaging_start: &averaging_start 5000.0
+        temporal_averaging_start: &averaging_start 26400.0
         sample_interval: &profile_interval 1.0
         output_start: *diagnostic_start
         output_interval: *profile_interval
@@ -119,34 +122,36 @@ simulation:
         sample_interval: &monitor_interval 100.0
         output_start: *monitor_interval
         output_interval: *monitor_interval
+      # Local VF replay: nine incoming populations, float64 in native VTI.
+      # 9001 planes at 0.4 s occupy ~26.55 GB, below the 30 GB local limit.
       - type: precursor_writer
         name: &population_writer precursor
-        output_directory: &precursor_directory precursor
+        output_directory: precursor
         output_name: precursor
-        position_x: &precursor_x 3000.0
-        y_min: &y_min 0.0
-        y_max: &y_max 5120.0
-        z_min: &z_min 0.0
+        position_x: 3000.0
+        y_min: 0.0
+        y_max: 5120.0
+        z_min: 0.0
         z_max: *height
-        # Full-run profile/hub histories support convergence diagnostics.
-        # Limit large replay files to the last 1000 s for available disk space.
-        t_start: &replay_start 9000.0
-        n_timesteps: &precursor_steps 10
+        t_start: &replay_start 26400.0
+        n_timesteps: 10
         output_variable: Distributions
-        max_timesteps_per_file: &frames_per_file 600
-      - type: precursor_writer
-        name: &velocity_writer precursor_velocity
-        output_directory: *precursor_directory
-        output_name: precursor_velocity
-        position_x: *precursor_x
-        y_min: *y_min
-        y_max: *y_max
-        z_min: *z_min
-        z_max: *height
-        t_start: *replay_start
-        n_timesteps: *precursor_steps
-        output_variable: Velocities
-        max_timesteps_per_file: *frames_per_file
+        max_timesteps_per_file: 600
+      # Emily: stream u,v,w once into a compressed float32 archive.
+      # The memory probe keeps only its latest plane; no velocity VTI copies.
+      - type: plane
+        name: &velocity_writer planes/precursor_velocity
+        orientation: yz
+        # Native population writer at x=3000 selects the first node >=3000.
+        position: 3005.0
+        statistics: [instant]
+        output_timeseries: false
+        sample_every_timestep: false
+        averaging_start: *replay_start
+        sample_interval: &replay_interval 0.4
+        output_start: *replay_start
+        output_interval: *replay_interval
+        output_formats: [memory]
 monitor:
   probe_name: *monitor_probe
   y_in_m: 2560.0
@@ -175,17 +180,20 @@ post:
   inertial_guide_energy_at_start: 60.0
 export:
   level: 0
-  duration_in_s: 900.0
+  duration_in_s: 3600.0
   velocity_writer: *velocity_writer
   population_writer: *population_writer
+  storage_format: compact_netcdf
+  netcdf_dtype: float32
+  netcdf_compression_level: 3
   directory: exchange
   successor_inputs: raw/precursor.yaml
 
 # Native simulation, monitor, post and export fields match the verified
 # 04_RunPrecursor.ipynb / inputs_precursor.yaml contract (PrecursorInputs).
 # Retain Bastin et al. (2026), doi:10.1088/1742-6596/3224/3/032052,
-# fixed-pressure forcing, wall model, grid, shifted periodicity, AMD, timings,
-# nearest-node hub spectrum, and population/velocity replay writers.
+# fixed-pressure forcing, wall model, grid, shifted periodicity, AMD,
+# nearest-node hub spectrum. Retain populations locally and share velocities.
 # Hub height and rated speed: docs/iea-22-280-rwt-report.pdf, Table 1.
 # Calibrate only u_star and a_x using the user's verified notebook result:
 # dynamiks/docs/notebooks/fast_actuator_line/temp/output/precursor/
@@ -195,9 +203,21 @@ export:
 # a_x_new=s**2*(0.449**2/800). The gradient stays fixed throughout the run,
 # as in the paper. This targets 11 m/s; assess the achieved final mean/offset
 # in precursor_summary.json after the run. No published reference curves are fitted.
-# Active run: 10000 s, diagnostics from startup, final mean over 5000–10000 s,
-# and replay recording over 9000–10000 s. The post notebook's short-window
-# replay diagnostics remain available; the full vertical_mean history supports
-# longer windows. Startup history does not itself establish convergence.
-# Uref=11 m/s sets lattice scaling; pyfluids owns dt and nearest-step rounding.
+# Active run: 30000 s, diagnostics from startup, final mean and replay over
+# 26400–30000 s. Full vertical_mean and local histories retain spin-up.
+# Startup history does not itself establish convergence.
+# Explicit dt=0.04 s gives Ma=0.07621 and exact output/window timing.
+# Inlet sampling interval 0.4 s: U*dt/dx = 0.68 at U=17 m/s, dx=10 m.
+# EL3D-AL grid.X3D first streamwise cell is 61.7161 m (sampling C=0.1102).
+# This is an inflow sampling check; the successor still advances at 0.02 s.
+# 9001 planes * 512 * 80 points * 3 components * 4 bytes = 4.424 GB
+# before lossless compression; representative compression gives about 3.4 GB.
+# Emily's velocity archive stays below 5 GB before compression, excluding
+# local populations. No duplicate velocity VTI or fparser files are generated.
+# Native population files occupy ~26.55 GB, below the 30 GB local budget.
+# Allow ~31 GB for populations, the shareable archive and diagnostics, plus
+# the configured free-space reserve. Emily can convert velocity.nc later;
+# a full-hour legacy float64 EllipSys conversion would occupy ~8.85 GB there.
+# compact_netcdf stores exchange/ below the native raw run directory so the
+# native output storage monitor accounts for both the archive and diagnostics.
 # Post retains the notebook's typed fields; plots show this IEA 22 MW case only.
