@@ -1,7 +1,7 @@
 #%% Imports
 """Run with the DYNAMIKS/VirtualFluids Python environment:
 python wake2027/03_run_precursor.py
-Inputs: inputs_precursor.yaml beside this script, or --inputs=/path/to/inputs.yaml.
+Inputs: 03_inputs_precursor.yaml beside this script, or --inputs=/path/to/inputs.yaml.
 """
 
 import argparse
@@ -24,11 +24,9 @@ import yaml
 from hipersim import Bounds
 from pyfluids import logger
 from pyfluids.builder import SimulationBuilder, load_results
+from scipy.interpolate import RegularGridInterpolator
 from scipy.signal import welch
 
-from dynamiks.views import XZView
-from dynamiks.visualizers import Flow2DVisualizer
-from dynamiks.virtualfluids.helpers import VirtualFluidsProbeFlow
 from dynamiks.virtualfluids.precursor_parameters import PrecursorInputs
 from dynamiks.virtualfluids.turbulence_fields import VirtualFluidsTurbulenceField
 
@@ -99,19 +97,13 @@ logger.Logger.initialize_logger()
 vf = SimulationBuilder(config).build()
 
 #%% Run and save central y-plane monitoring images
-monitor_x = np.arange(domain.min_x + dx_coarse / 2, domain.max_x, dx_coarse)
-monitor_z = np.arange(domain.min_z + dx_coarse / 2, domain.max_z, dx_coarse)
-monitor_fig, monitor_ax = plt.subplots(figsize=(12, 2.7))
-monitor_fig.subplots_adjust(left=0.07, right=0.9, bottom=0.22, top=0.8)
-monitor_flow = VirtualFluidsProbeFlow(vf, inputs.monitor.probe_name)
-monitor_view = XZView(
-    x=monitor_x, y=monitor_y, z=monitor_z, adaptive=False, ax=monitor_ax,
-    flowVisualizer=False,
-    visualizers=[Flow2DVisualizer(
-        uvw="uvw", levels=np.linspace(*inputs.monitor.velocity_limits_in_m_s, inputs.monitor.velocity_levels),
-    )],
+monitor_fig, monitor_ax = plt.subplots(figsize=(12, 2.7), layout="constrained")
+monitor_levels = range(max((box.level for box in config.grid_refinements), default=0) + 1)
+monitor_norm = matplotlib.colors.BoundaryNorm(
+    np.linspace(*inputs.monitor.velocity_limits_in_m_s, inputs.monitor.velocity_levels), 256,
 )
-monitor_view.interactive = True
+monitor_fig.colorbar(matplotlib.cm.ScalarMappable(norm=monitor_norm, cmap="viridis"),
+                     ax=monitor_ax, label="Velocity magnitude [m/s]")
 
 #%% Stream the compact velocity archive inside the monitored output directory
 exchange_path = (raw_path if compact_export else output_path) / inputs.export.directory
@@ -126,6 +118,7 @@ if compact_export:
     sample_interval = recording_stride * dt_coarse
     archive = Dataset(velocity_file, "w", format="NETCDF4")
     recorded_frames = 0
+    recording_planes = []
 
 #%% Advance the precursor and sample its native memory probes
 vf.parameter.set_timestep_out(monitor_steps)
@@ -135,16 +128,11 @@ try:
     for step in range(1, derived.n_timesteps + 1):
         vf.calculate_timestep(step)
         if compact_export and recording_start_step <= step <= recording_end_step and (step - recording_start_step) % recording_stride == 0:
-            snapshot = vf.probe_snapshot(inputs.export.velocity_writer, level=inputs.export.level)
-            piece = snapshot.pieces[0]
             if recorded_frames == 0:
-                x_nodes = np.unique(piece.coordinates[:, 0])
-                plane_x = float(x_nodes[np.abs(x_nodes - velocity_writer.position).argmin()])
-                plane_mask = piece.coordinates[:, 0] == plane_x
-                plane_y = np.unique(piece.coordinates[plane_mask, 1])
-                plane_z = np.unique(piece.coordinates[plane_mask, 2])
-                iy = np.searchsorted(plane_y, piece.coordinates[plane_mask, 1])
-                iz = np.searchsorted(plane_z, piece.coordinates[plane_mask, 2])
+                export_dx = dx_coarse / 2**inputs.export.level
+                plane_y = np.arange(domain.min_y + export_dx / 2, domain.max_y, export_dx)
+                plane_z = np.arange(domain.min_z + export_dx / 2, domain.max_z, export_dx)
+                plane_x = velocity_writer.position
                 archive.createDimension("uvw", 3)
                 archive.createDimension("time", None)
                 archive.createDimension("y", len(plane_y))
@@ -165,11 +153,51 @@ try:
                     "coordinate_system": "VF Cartesian: x along flow, y transverse, z upward",
                     "position_x_in_m": plane_x,
                     "replay_time_origin": "first recorded plane",
+                    "spatial_interpolation": "linear x/y/z on each native level; finest available level wins; periodic y; nearest z at wall/lid",
+                    "upper_layer_resolution": "coarse samples interpolated to the export grid; no added turbulence",
                 })
+                source_level_variable = archive.createVariable("source_grid_level", "i4", ("z",))
+                source_level_variable.long_name = "Native grid level supplying each exported height"
+                velocity_variable.coordinates = "source_grid_level"
                 plane_velocity = np.empty((3, len(plane_y), len(plane_z)), dtype=inputs.export.netcdf_dtype)
                 velocity_sum_over_y = np.zeros((3, len(plane_z)))
                 print(f"Compact recording: x={plane_x:g} m, {len(plane_y)} x {len(plane_z)} nodes, dt={sample_interval:g} s", flush=True)
-            plane_velocity[:, iy, iz] = piece.values[plane_mask].T
+            for level in range(inputs.export.level + 1):
+                snapshot = vf.probe_snapshot(inputs.export.velocity_writer, level=level)
+                piece = snapshot.pieces[0]
+                if recorded_frames == 0:
+                    native_x = np.unique(piece.coordinates[:, 0])
+                    native_y = np.unique(piece.coordinates[:, 1])
+                    native_z = np.unique(piece.coordinates[:, 2])
+                    native_ix = np.searchsorted(native_x, piece.coordinates[:, 0])
+                    native_iy = np.searchsorted(native_y, piece.coordinates[:, 1]) + 1
+                    native_iz = np.searchsorted(native_z, piece.coordinates[:, 2])
+                    export_z_mask = (np.ones(len(plane_z), dtype=bool) if level == 0 else
+                                     (plane_z >= native_z[0]) & (plane_z <= native_z[-1]))
+                    periodic_y = np.r_[native_y[-1] - (domain.max_y - domain.min_y),
+                                       native_y, native_y[0] + (domain.max_y - domain.min_y)]
+                    native_velocity = np.empty((len(native_x), len(native_y) + 2, len(native_z), 3))
+                    target_y, target_z = np.meshgrid(
+                        plane_y, np.clip(plane_z[export_z_mask], native_z[0], native_z[-1]), indexing="ij",
+                    )
+                    recording_planes.append(dict(
+                        ix=native_ix, iy=native_iy, iz=native_iz, values=native_velocity,
+                        interpolator=RegularGridInterpolator((native_x, periodic_y, native_z), native_velocity),
+                        targets=np.column_stack((
+                            np.full(target_y.size, np.clip(plane_x, native_x[0], native_x[-1])),
+                            target_y.ravel(), target_z.ravel(),
+                        )),
+                        z_mask=export_z_mask,
+                    ))
+                    source_level_variable[export_z_mask] = level
+                    archive.setncattr(f"source_level_{level}_x_range_in_m", [native_x[0], native_x[-1]])
+                recording_plane = recording_planes[level]
+                recording_plane["values"][recording_plane["ix"], recording_plane["iy"], recording_plane["iz"]] = piece.values
+                recording_plane["values"][:, 0] = recording_plane["values"][:, -2]
+                recording_plane["values"][:, -1] = recording_plane["values"][:, 1]
+                plane_velocity[:, :, recording_plane["z_mask"]] = recording_plane["interpolator"](
+                    recording_plane["targets"],
+                ).reshape(len(plane_y), -1, 3).transpose(2, 0, 1)
             velocity_variable[:, recorded_frames] = plane_velocity
             archive.variables["time"][recorded_frames] = step * dt_coarse
             velocity_sum_over_y += plane_velocity.sum(axis=1, dtype=np.float64)
@@ -178,15 +206,25 @@ try:
         if step % monitor_steps == 0:
             if compact_export:
                 archive.sync()
-            snapshot = monitor_flow.update()
-            title = f"IEA 22 MW precursor: y = {monitor_y:g} m, t = {snapshot.time:.2f} s"
-            monitor_view.ax_init_kwargs["title"] = title
-            if monitor_view.visualizers_initialized:
-                monitor_view.visualizers[0].title = title
-            monitor_view(monitor_flow)
+            monitor_ax.clear()
+            for level in monitor_levels:
+                monitor_snapshot = vf.probe_snapshot(inputs.monitor.probe_name, level=level)
+                monitor_piece = monitor_snapshot.pieces[0]
+                monitor_y_nodes = np.unique(monitor_piece.coordinates[:, 1])
+                monitor_mask = monitor_piece.coordinates[:, 1] == monitor_y_nodes[np.abs(monitor_y_nodes - monitor_y).argmin()]
+                monitor_coordinates = monitor_piece.coordinates[monitor_mask]
+                monitor_x_nodes, monitor_ix = np.unique(monitor_coordinates[:, 0], return_inverse=True)
+                monitor_z_nodes, monitor_iz = np.unique(monitor_coordinates[:, 2], return_inverse=True)
+                monitor_speed = np.full((len(monitor_x_nodes), len(monitor_z_nodes)), np.nan)
+                monitor_speed[monitor_ix, monitor_iz] = np.linalg.norm(monitor_piece.values[monitor_mask], axis=1)
+                monitor_ax.pcolormesh(monitor_x_nodes, monitor_z_nodes, monitor_speed.T, shading="auto",
+                                      norm=monitor_norm, cmap="viridis")
+            monitor_ax.set(xlabel="x [m]", ylabel="z [m]", aspect="equal",
+                           xlim=(domain.min_x, domain.max_x), ylim=(domain.min_z, domain.max_z),
+                           title=f"IEA 22 MW precursor: y ≈ {monitor_y:g} m, t = {monitor_snapshot.time:.2f} s")
             monitor_fig.savefig(plots_path / "00_precursor_monitor_y_plane.png",
                                 dpi=inputs.monitor.png_dpi)
-            print(f"Completed {snapshot.time:.2f} / {end_s:.2f} s", flush=True)
+            print(f"Completed {monitor_snapshot.time:.2f} / {end_s:.2f} s", flush=True)
 finally:
     if compact_export:
         archive.close()
@@ -202,18 +240,26 @@ mean_result = results.plane(
 ).profile(**inputs.post.profile_selection.model_dump())
 height = mean_result.coordinate
 mean_velocity = mean_result.values
-with xr.open_dataset(results.plane.files[Path(inputs.post.profile_probe).name][0], decode_times=False) as dataset:
-    profile_record = dataset.isel(time=-1).load()
-order = np.argsort(profile_record.z.values)
 stresses = {
-    component: profile_record[native + "_spatioTemporalMean"].values[order]
-    for component, native in (("uu", "vxvx"), ("vv", "vyvy"), ("ww", "vzvz"), ("uw", "vxvz"))
+    component: np.full_like(height, np.nan) for component in ("uu", "vv", "ww", "uw")
 }
+for path in results.plane.files[Path(inputs.post.profile_probe).name]:
+    with xr.open_dataset(path, decode_times=False) as dataset:
+        profile_record = dataset.isel(time=-1).load()
+    order = np.argsort(profile_record.z.values)
+    level_height = profile_record.z.values[order]
+    mask = (height >= level_height[0]) & (height <= level_height[-1])
+    for component, native in (("uu", "vxvx"), ("vv", "vyvy"), ("ww", "vzvz"), ("uw", "vxvz")):
+        stresses[component][mask] = np.interp(
+            height[mask], level_height, profile_record[native + "_spatioTemporalMean"].values[order],
+        )
 mean_speed = np.linalg.norm(mean_velocity, axis=1)
 tke = (stresses["uu"] + stresses["vv"] + stresses["ww"]) / 2
 ti = 100 * np.sqrt(2 * tke / 3) / mean_speed
 hub_mean_velocity = float(np.interp(reference_height, height, mean_velocity[:, 0]))
-with xr.open_dataset(results.plane.files[Path(inputs.post.hub_probe).name][0], decode_times=False) as dataset:
+hub_file = next(path for path in results.plane.files[Path(inputs.post.hub_probe).name]
+                if f"_lev_{inputs.export.level}_" in path.name)
+with xr.open_dataset(hub_file, decode_times=False) as dataset:
     hub_grid = dataset[["vx", "vy", "vz", "x", "y", "z"]].set_index(station=["x", "y", "z"]).unstack("station")
     hub_column = hub_grid.sel(x=reference_position[0], y=reference_position[1], method="nearest")
     hub_series = hub_column.sel(z=reference_height, method="nearest").load()
@@ -298,6 +344,9 @@ if compact_export:
         population_directory=str((raw_path / population_writer.output_directory).resolve()) if population_writer is not None else None,
         population_name=population_writer.output_name if population_writer is not None else None,
         parameters_json=str((raw_path / "parameters.json").resolve()), original_level=inputs.export.level,
+        velocity_source_levels=list(range(inputs.export.level + 1)),
+        velocity_grid_spacing_in_m=export_dx,
+        velocity_spatial_interpolation="finest available native level, interpolated to a full-height regular grid",
         recording_start_in_s=recording_start, sample_interval_in_s=sample_interval,
         duration_in_s=float(last_recording_time - recording_start), number_of_planes=recorded_frames,
         advection_speed=advection_velocity, y_min_in_m=float(plane_y[0]), y_max_in_m=float(plane_y[-1]),
