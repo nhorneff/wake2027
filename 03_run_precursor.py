@@ -10,6 +10,7 @@ import json
 from math import ceil
 from pathlib import Path
 import shutil
+import sys
 from time import perf_counter
 
 import matplotlib
@@ -31,10 +32,13 @@ from dynamiks.virtualfluids.helpers import VirtualFluidsProbeFlow
 from dynamiks.virtualfluids.precursor_parameters import PrecursorInputs
 from dynamiks.virtualfluids.turbulence_fields import VirtualFluidsTurbulenceField
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'reference_repos/eddyson/src'))
+from helpers import RunStorage
+
 #%% Read the notebook's typed inputs and the hub-height parameter
 script_path = Path(__file__).resolve()
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--inputs", type=Path, default=script_path.with_name("inputs_precursor.yaml"))
+parser.add_argument("--inputs", type=Path, default=script_path.with_name("03_inputs_precursor.yaml"))
 args = parser.parse_args()
 input_path = args.inputs.resolve()
 settings = yaml.safe_load(input_path.read_text())
@@ -45,7 +49,8 @@ config = inputs.simulation.model_copy(deep=True)
 
 #%% Output paths and provenance
 run_id = datetime.now(timezone.utc).strftime("%Y%m%dt%H%M%S_%fz")
-output_path = (input_path.parent / config.output.output_path).resolve() / run_id
+storage = RunStorage((input_path.parent / config.output.output_path).resolve(), script_path, "virtualfluids", run_id)
+output_path = storage.raw_path
 raw_path = output_path / "raw" / config.output.prefix
 post_path = output_path / "post" / config.output.prefix
 plots_path = input_path.parent / "post/plots"
@@ -340,7 +345,10 @@ else:
         hub_height_in_m=reference_height, target_velocity_in_m_s=reference_velocity,
         hub_planar_mean_velocity_in_m_s=hub_mean_velocity,
     )
+precursor["run_id"] = run_id
 manifest = yaml.safe_dump(precursor, sort_keys=False)
 (exchange_path / "precursor.yaml").write_text(manifest)
 (input_path.parent / inputs.export.successor_inputs).write_text(manifest)
 print(manifest, flush=True)
+
+storage.complete()

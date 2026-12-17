@@ -42,6 +42,7 @@ from eddyson.io.json import write_json
 from eddyson.performance.cpu import cpu_energy_meter
 from eddyson.performance.gpu import gpu_energy_meter
 from eddyson.performance.metrics import compute_metrics
+from helpers import RunStorage
 
 #%% Profiling inputs and common uniform grid
 parser = argparse.ArgumentParser(description=__doc__)
@@ -86,8 +87,8 @@ for level, (lower, upper) in enumerate(flow["refinement_extents_in_D"], 1):
 #%% Run directories and hardware context
 raw_path = (inputs_file.parent / profile["raw_path"]).resolve()
 run_id = datetime.now(timezone.utc).strftime("%Y%m%dt%H%M%S_%fz")
-run_path = raw_path / run_id
-run_path.mkdir(parents=True)
+storage = RunStorage(raw_path, script_path, ("virtualfluids", "walberla", "kynema"), run_id)
+run_path = storage.raw_path
 shutil.copyfile(script_path, run_path / script_path.name)
 shutil.copyfile(base_file, run_path / "inputs_uniform.yaml")
 shutil.copyfile(inputs_file, run_path / "inputs_flow_profiling.yaml")
@@ -293,3 +294,5 @@ for result in results["models"].values():
 write_json(run_path / "profiling.json", results)
 write_json(raw_path / "latest.json", dict(run_path=str(run_path)))
 print(f"Completed profiling: {run_path}")
+
+storage.complete()

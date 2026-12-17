@@ -80,6 +80,7 @@ from eddyson.performance.cpu import cpu_energy_meter
 from eddyson.performance.gpu import gpu_energy_meter
 from eddyson.performance.metrics import compute_metrics
 from eddyson.performance.timer import timer
+from helpers import RunStorage
 
 #%% Terminal selection and shared inputs
 inputs_file = args.inputs.resolve()
@@ -99,7 +100,8 @@ operation = reference_case["configuration"]
 
 #%% Run directories and provenance
 run_id = datetime.now(timezone.utc).strftime("%Y%m%dt%H%M%S_%fz")
-run_path = paths["raw"] / run_key / run_id
+storage = RunStorage(paths["raw"] / run_key, script_path, args.flow_solver or "standalone", run_id)
+run_path = storage.raw_path
 coupled_path = run_path / "turbine"
 coupled_path.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(inputs_file, run_path / "inputs.yaml")
@@ -502,3 +504,5 @@ result["metrics"] = compute_metrics(result)
 write_json(run_path / "performance.json", result)
 write_json(paths["raw"] / run_key / "latest.json", dict(run_path=str(run_path)))
 print(f"T2S = {performance['t2s_in_s']:.3f} s; E2S = {result['metrics']['e2s_wh']:.4f} Wh")
+
+storage.complete()

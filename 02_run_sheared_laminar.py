@@ -27,7 +27,7 @@ sys.modules["__main__"].__spec__ = ModuleSpec("__main__", loader=None)
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--solver", required=True, choices=case_solvers["sheared_laminar"])
 parser.add_argument("--blade", required=True, choices=blade_options)
-parser.add_argument("--inputs", type=Path, default=script_path.with_name("inputs_sheared_laminar.yaml"))
+parser.add_argument("--inputs", type=Path, default=script_path.with_name("02_inputs_sheared_laminar.yaml"))
 args = parser.parse_args()
 if args.blade not in case_blades["sheared_laminar"][args.solver]:
     parser.error(args.solver + " supports --blade=" + ", ".join(case_blades["sheared_laminar"][args.solver]) + " for this case")
@@ -66,6 +66,7 @@ from eddyson.performance.cpu import cpu_energy_meter
 from eddyson.performance.gpu import gpu_energy_meter
 from eddyson.performance.metrics import compute_metrics
 from eddyson.performance.timer import timer
+from helpers import RunStorage
 
 #%% Terminal selection and shared inputs
 inputs_file = args.inputs.resolve()
@@ -88,7 +89,7 @@ operation = reference_case["configuration"]
 #%% Fitted precursor power law
 manifest = yaml.safe_load(paths["precursor_manifest"].read_text())
 precursor_raw = Path(manifest["parameters_json"]).parent
-precursor_id = precursor_raw.parents[1].name
+precursor_id = manifest["run_id"]
 fit_path = paths["post_data"] / f"precursor_{precursor_id}.json"
 fit = json.loads(fit_path.read_text())["power_law"]
 wind_speed = fit["reference_velocity_in_m_s"]
@@ -97,7 +98,8 @@ shear_exponent = fit["alpha"]
 
 #%% Run directories and provenance
 run_id = datetime.now(timezone.utc).strftime("%Y%m%dt%H%M%S_%fz")
-run_path = paths["raw"] / run_key / run_id
+storage = RunStorage(paths["raw"] / run_key, script_path, args.flow_solver or "standalone", run_id)
+run_path = storage.raw_path
 coupled_path = run_path / "turbine"
 coupled_path.mkdir(parents=True, exist_ok=True)
 (run_path / "inputs.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))
@@ -422,3 +424,5 @@ result["metrics"] = compute_metrics(result)
 write_json(run_path / "performance.json", result)
 write_json(paths["raw"] / run_key / "latest.json", dict(run_path=str(run_path)))
 print(f"T2S = {performance['t2s_in_s']:.3f} s; E2S = {result['metrics']['e2s_wh']:.4f} Wh")
+
+storage.complete()

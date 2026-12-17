@@ -16,13 +16,14 @@ import sys
 from time import perf_counter
 
 from settings import blade_options, case_blades, case_solvers, solver_options, turbulent_solver_cases
+from helpers import RunStorage
 
 script_path = Path(__file__).resolve()
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--solver", required=True, choices=case_solvers["sheared_turbulent"])
 parser.add_argument("--blade", required=True, choices=blade_options)
 parser.add_argument('--verify', action='store_true', help='Run the configured 50-second verification case')
-parser.add_argument('--inputs', type=Path, default=script_path.with_name('inputs_sheared_turbulent.yaml'))
+parser.add_argument('--inputs', type=Path, default=script_path.with_name('04_inputs_sheared_turbulent.yaml'))
 args = parser.parse_args()
 if args.blade not in case_blades["sheared_turbulent"][args.solver]:
     parser.error(args.solver + " supports --blade=" + ", ".join(case_blades["sheared_turbulent"][args.solver]) + " for this case")
@@ -62,8 +63,9 @@ sys.modules['__main__'].__spec__ = ModuleSpec('__main__', loader=None)
 
 #%% Inputs and provenance
 
+workspace = script_path.parents[1]
+sys.path.insert(0, str(workspace / 'reference_repos/eddyson/src'))
 if args.turbine == 'wifi':
-    workspace = script_path.parents[1]
     sys.path[:0] = [str(workspace / 'reference_repos/wifi-flex/src'), str(workspace / 'reference_repos/eddyson/src')]
 solver = turbulent_solver_cases[args.solver] + ("-stiff" if args.blade == "stiff" else "")
 input_path = args.inputs.resolve()
@@ -76,7 +78,9 @@ coupling = SerialCouplingParameters(**settings['coupling'])
 flow, turbine, operation = settings['flow'], settings['turbine'], settings['operation']
 time_stop = settings['simulation']['verification_time_in_s' if args.verify else 'time_stop_in_s']
 run_id = datetime.now(timezone.utc).strftime('%Y%m%dt%H%M%S_%fz')
-run_path = paths['raw'] / solver / ('verify' if args.verify else 'production') / run_id
+storage = RunStorage(paths['raw'] / solver / ('verify' if args.verify else 'production'),
+                     script_path, args.flow_solver or 'dwm', run_id)
+run_path = storage.raw_path
 turbine_path = run_path / 'turbine'
 turbine_path.mkdir(parents=True, exist_ok=True)
 (run_path / "inputs.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))
@@ -336,7 +340,7 @@ metadata = dict(solver=solver, solver_name=args.solver, blade_flexibility=args.b
                                   components=['Mx flapwise', 'My edgewise', 'Mz torsional'], units='kNm'),
                 status='running')
 (run_path / 'run.json').write_text(json.dumps(metadata, indent=2))
-(run_path.parent / 'latest.json').write_text(json.dumps(dict(run_path=str(run_path)), indent=2))
+(run_path / 'latest.json').write_text(json.dumps(dict(run_path=str(run_path)), indent=2))
 started = perf_counter()
 try:
     sim.run(time_stop, verbose=1)
@@ -383,3 +387,5 @@ else:
                                         std=float(data[:, index].std())) for index in root_channels])
     (run_path / 'run.json').write_text(json.dumps(metadata, indent=2))
     print('Completed and verified:', run_path, flush=True)
+
+storage.complete()

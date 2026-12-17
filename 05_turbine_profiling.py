@@ -40,6 +40,7 @@ from eddyson.io.json import write_json
 from eddyson.performance.cpu import cpu_energy_meter
 from eddyson.performance.gpu import gpu_energy_meter
 from eddyson.performance.metrics import compute_metrics
+from helpers import RunStorage
 from tqdm.auto import tqdm
 from helpers import setup_wifi_flex
 
@@ -65,8 +66,8 @@ epsilon = flow["smearing_width_per_dx_fine"] * flow["reference_diameter_in_m"] /
 iterations = profile["simulation"]["iterations"]
 warmup_time = profile["simulation"]["warmup_in_s"]
 run_id = datetime.now(timezone.utc).strftime("%Y%m%dt%H%M%S_%fz")
-run_path = raw_path / run_id
-run_path.mkdir(parents=True)
+storage = RunStorage(raw_path, script_path, "standalone", run_id)
+run_path = storage.raw_path
 shutil.copyfile(script_path, run_path / script_path.name)
 shutil.copyfile(base_file, run_path / "inputs_uniform.yaml")
 shutil.copyfile(inputs_file, run_path / "inputs_turbine_profiling.yaml")
@@ -253,3 +254,5 @@ for result in results["models"].values():
 write_json(run_path / "profiling.json", results)
 write_json(raw_path / "latest.json", dict(run_path=str(run_path)))
 print(f"Completed profiling: {run_path}")
+
+storage.complete()
