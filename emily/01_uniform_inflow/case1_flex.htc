@@ -1,11 +1,9 @@
-;  IEA-22MW-RWT
-;
   begin simulation;
     time_stop	200.0;
     solvertype	3;	(all-sparse Newmark)
     on_no_convergence	stop;
     convergence_limits	1000 1 1e-07;
-    logfile	/home/nluho/DYNAMIKS/wake2027/raw/uniform/hawc2_flexible/20261215t113058_337936z/turbine/coupled.log;
+    logfile	../../../../wake2027/raw/uniform/hawc2_standalone_flexible/turbine/standalone.log;
     begin newmark;
       deltat	0.01;
     end newmark;
@@ -295,7 +293,7 @@
         mbdy1	towertop last;
         mbdy2	connector 1;
         mbdy2_eulerang	90 0 0;
-        mbdy2_eulerang	6.0 0 0;
+        mbdy2_eulerang	0.0 0 0;
       end relative;
       begin relative;
         mbdy1	connector last;
@@ -411,12 +409,12 @@
     link	3 mbdy_c2_def blade3;
     ae_filename	./data/IEA-22MW_ae.dat;
     pc_filename	./data/IEA-22MW_pc.dat;
-    induction_method	2;	0=none, 1=normal
+    induction_method	1;	0=none, 1=normal
     aerocalc_method	1;	0=aerodynamics disabled, 1=with aerodynamics
     aerosections	64;	
 ;  aero_distribution ae_file 1;
     ae_sets	1 1 1;
-    tiploss_method	0;	0=none, 1=prandtl
+    tiploss_method	1;	0=none, 1=prandtl
     dynstall_method	2;	0=none, 1=stig øye method,2=mhh method
     3d_correct_method	1;
     begin dynstall_mhh;
@@ -435,7 +433,7 @@
 ;
   begin output;
     buffer	10000;
-    filename	/home/nluho/DYNAMIKS/wake2027/raw/uniform/hawc2_flexible/20261215t113058_337936z/turbine/coupled;
+    filename	../../../../wake2027/raw/uniform/hawc2_standalone_flexible/turbine/standalone;
     time	0 200.0;
     data_format	gtsdf64;
     general time;
@@ -486,7 +484,7 @@
     mbdy statevec_new	blade1 c2def blade1 elastic 138.24674471097677 1 0 0;
   end output;
   begin output_at_time aero 200.0;
-    filename	/home/nluho/DYNAMIKS/wake2027/raw/uniform/hawc2_flexible/20261215t113058_337936z/turbine/coupled_radial;
+    filename	../../../../wake2027/raw/uniform/hawc2_standalone_flexible/turbine/standalone_radial;
      ct_local	1;
      cq_local	1;
      alfa	1;

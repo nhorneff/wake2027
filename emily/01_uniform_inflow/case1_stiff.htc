@@ -1,13 +1,11 @@
-;  IEA-22MW-RWT
-;
   begin simulation;
     time_stop	200.0;
-    solvertype	3;	(sparse newmark)
+    solvertype	3;	(all-sparse Newmark)
     on_no_convergence	stop;
     convergence_limits	1000 1 1e-07;
-    logfile	/dev/shm/wake2027_uniform_20261213/hawc2/20261213T161340_900533Z/turbine/coupled.log;
+    logfile	../../../../wake2027/raw/uniform/hawc2_standalone_stiff/turbine/standalone.log;
     begin newmark;
-      deltat	0.02;
+      deltat	0.01;
     end newmark;
     initial_condition	1;
   end simulation;
@@ -295,7 +293,7 @@
         mbdy1	towertop last;
         mbdy2	connector 1;
         mbdy2_eulerang	90 0 0;
-        mbdy2_eulerang	6.0 0 0;
+        mbdy2_eulerang	0.0 0 0;
       end relative;
       begin relative;
         mbdy1	connector last;
@@ -411,12 +409,12 @@
     link	3 mbdy_c2_def blade3;
     ae_filename	./data/IEA-22MW_ae.dat;
     pc_filename	./data/IEA-22MW_pc.dat;
-    induction_method	2;	0=none, 1=normal
+    induction_method	1;	0=none, 1=normal
     aerocalc_method	1;	0=aerodynamics disabled, 1=with aerodynamics
     aerosections	64;	
 ;  aero_distribution ae_file 1;
     ae_sets	1 1 1;
-    tiploss_method	0;	0=none, 1=prandtl
+    tiploss_method	1;	0=none, 1=prandtl
     dynstall_method	2;	0=none, 1=stig øye method,2=mhh method
     3d_correct_method	1;
     begin dynstall_mhh;
@@ -435,8 +433,8 @@
 ;
   begin output;
     buffer	10000;
-    filename	/dev/shm/wake2027_uniform_20261213/hawc2/20261213T161340_900533Z/turbine/coupled;
-    time	0 150.0;
+    filename	../../../../wake2027/raw/uniform/hawc2_standalone_stiff/turbine/standalone;
+    time	0 200.0;
     data_format	gtsdf64;
     general time;
     wind free_wind_center_pos0	1;
@@ -444,9 +442,49 @@
     aero torque;
     aero power;
     aero thrust;
+    mbdy statevec_new	blade1 c2def blade1 elastic 0.0 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 2.756000000000227 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 6.8923854696489 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 10.547966613133525 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 14.202423151576461 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 17.854917784738237 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 21.505658510456165 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 25.155151240357974 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 28.803851871697727 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 32.45185509176334 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 36.09959030186939 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 39.74716898581044 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 43.39472299432763 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 47.04232013282474 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 50.69002554268268 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 54.33785234753874 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 57.985879552785356 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 61.634107355509116 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 65.28264061869511 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 68.93149642303419 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 72.80891397081146 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 76.6869240774002 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 80.56574175837268 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 84.44551280773477 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 88.32651601538868 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 92.20900781291122 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 96.09334848199464 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 99.97993688389319 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 103.86924636503865 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 107.76184532631878 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 111.65836898455754 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 115.5595708812971 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 119.46630048251077 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 123.37953651109791 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 127.30038498058839 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 131.23010099584403 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 135.43340432620093 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 136.83831058992214 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 137.54161723070817 1 0 0;
+    mbdy statevec_new	blade1 c2def blade1 elastic 138.24674471097677 1 0 0;
   end output;
-  begin output_at_time aero 150.0;
-    filename	/dev/shm/wake2027_uniform_20261213/hawc2/20261213T161340_900533Z/turbine/coupled_radial;
+  begin output_at_time aero 200.0;
+    filename	../../../../wake2027/raw/uniform/hawc2_standalone_stiff/turbine/standalone_radial;
      ct_local	1;
      cq_local	1;
      alfa	1;
