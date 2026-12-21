@@ -32,6 +32,10 @@ if args.blade not in case_blades["uniform"][args.solver]:
 vars(args).update(solver_options[args.solver])
 args.blade_flexibility = blade_options[args.blade]
 
+if args.flow_solver == "openlb":
+    from pyopenlb import SimulationConfig as OpenLBConfig
+    from dynamiks.openlb import OpenLBFlowSimulation
+
 if args.flow_solver == "walberla":
     from walberla_wind import SimulationConfig as WaLBerlaConfig, GridRefinement as WaLBerlaRefinement
     from dynamiks.walberla import WaLBerla_MPI_FlowSimulation
@@ -82,12 +86,15 @@ from eddyson.performance.metrics import compute_metrics
 from eddyson.performance.timer import timer
 from helpers import RunStorage
 
+
 #%% Terminal selection and shared inputs
 inputs_file = args.inputs.resolve()
 settings = yaml.safe_load(inputs_file.read_text())
 paths = {name: (inputs_file.parent / value).resolve() for name, value in settings["paths"].items()}
 coupling = SerialCouplingParameters(**settings["coupling"])
 flow = settings["flow"]
+uses_gpu = not args.standalone and (args.flow_solver != "openlb" or
+                                    flow["openlb"]["backend"] == "gpu" or args.turbine == "wifi")
 turbine = settings["turbine"]
 run_key = args.turbine + ("_standalone" if args.standalone else "") + "_" + args.blade_flexibility
 if not args.standalone and args.flow_solver != "virtualfluids":
@@ -365,6 +372,29 @@ else:
             turbines.close()
             raise
 
+    elif args.flow_solver == "openlb":
+        config = OpenLBConfig(
+            origin=minimum.tolist(),
+            shape=(np.rint((maximum - minimum) / dx_fine).astype(int)
+                   + np.logical_not([flow["periodic_x"], flow["periodic_y"], flow["periodic_z"]])).tolist(),
+            periodic=[flow["periodic_x"], flow["periodic_y"], flow["periodic_z"]],
+            dx=dx_fine, dt=coupling.dt_flow_in_s, density=turbine["density_in_kg_m3"],
+            viscosity=flow["viscosity_in_m2_s"], reference_velocity=operation["wind_speed"],
+            velocity=(operation["wind_speed"], 0.0, 0.0), smearing_width=epsilon, t_end=time_stop,
+            **flow["openlb"],
+        )
+        (run_path / "parameters.json").write_text(config.model_dump_json(indent=2))
+        try:
+            with clock.time("initialization"):
+                sim = OpenLBFlowSimulation(
+                    turbines, openlb_config=config, coupling=coupling,
+                    offset=flow_transform.offset, orientation=flow_transform.orientation,
+                    wind_direction=settings["simulation"]["wind_direction_in_deg"],
+                )
+        except BaseException:
+            turbines.close()
+            raise
+
     elif args.flow_solver == "walberla":
         config = WaLBerlaConfig(
             dx=dx_fine, dt=coupling.dt_flow_in_s, density=turbine["density_in_kg_m3"],
@@ -436,7 +466,7 @@ if not args.standalone:
 
 #%% Record hardware context and step the simulation
 hardware_info = dict(hardware_type="cpu")
-if not args.standalone:
+if uses_gpu:
     hardware = subprocess.check_output([
         "nvidia-smi", "-i", str(settings["performance"]["gpu_index"]),
         "--query-gpu=name,uuid,driver_version", "--format=csv,noheader",
@@ -451,17 +481,17 @@ cpu_meter = cpu_energy_meter(
     sample_interval_s=measurement["sample_interval_in_s"],
     allow_sudo_fallback=measurement["allow_sudo_rapl_read"], output_path=run_path / "power_cpu.csv",
 )
-gpu_meter = None if args.standalone else gpu_energy_meter(
+gpu_meter = None if not uses_gpu else gpu_energy_meter(
     gpu_index=measurement["gpu_index"], sample_interval_s=measurement["sample_interval_in_s"],
     output_path=run_path / "power_gpu.csv",
 )
 steps = round(sim.time_stop / coupling.dt_coupling_in_s)
 print(f"{native_model}: {steps} exchanges; raw output: {run_path}", flush=True)
 try:
-    with cpu_meter, (nullcontext() if args.standalone else gpu_meter):
+    with cpu_meter, (gpu_meter if uses_gpu else nullcontext()):
         with clock.time("stepping"):
             sim.run(sim.time_stop, verbose=1)
-            if not args.standalone:
+            if uses_gpu:
                 cp.cuda.runtime.deviceSynchronize()
 finally:
     # Native output flushing and solver destruction are outside both meters.
@@ -479,7 +509,7 @@ if not args.standalone and args.flow_solver == "virtualfluids":
 
 #%% Save measured time and energy, then publish the completed run pointer
 clock.write(run_path / "timings.json")
-gpu_energy = 0.0 if args.standalone else gpu_meter.energy_kwh
+gpu_energy = gpu_meter.energy_kwh if uses_gpu else 0.0
 performance = dict(
     t2s_in_s=clock.samples["stepping"][0],
     simulated_time_in_s=sim.time_stop,
@@ -488,9 +518,9 @@ performance = dict(
     cpu_energy_in_kwh=cpu_meter.energy_kwh,
     gpu_energy_in_kwh=gpu_energy,
     initialization_in_s=sum(clock.samples["initialization"]),
-    timing_scope=("DYNAMIKS step loop" + ("" if args.standalone else " and final GPU synchronization")
+    timing_scope=("DYNAMIKS step loop" + (" and final GPU synchronization" if uses_gpu else "")
                   + "; excludes initialization and finalization."),
-    energy_scope=("CPU packages (RAPL)" + ("" if args.standalone else " + GPU board (sampled power)")
+    energy_scope=("CPU packages (RAPL)" + (" + GPU board (sampled power)" if uses_gpu else "")
                   + ", including idle and other processes; meters bracket the timed loop."),
 )
 result = dict(
