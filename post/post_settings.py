@@ -6,14 +6,16 @@ from wake2027.settings import (
     comparison_order, model_order, solver_abbreviations, solver_options, solver_pairs, turbulent_models,
 )
 
+standalone_openfast_models = ("openfast_standalone_stiff", "openfast_standalone_flexible")
+
 flexibility_linestyles = {"rigid": "--", "flex": "-"}
 flexibility_markerfaces = {"rigid": "none", "flex": "auto"}
 legend_key_color = "0.3"
 solver_legend_groups = {
     "VF-based": tuple(name for name, options in solver_options.items()
                       if options["flow_solver"] == "virtualfluids"),
-    "H2-based": tuple(name for name, options in solver_options.items()
-                      if options["turbine"] == "hawc2"),
+    "H2 / OF-based": tuple(name for name, options in solver_options.items()
+                            if options["turbine"] in ("hawc2", "openfast")),
 }
 solver_legend_options = {"ncols": 2, "handlelength": 1.0, "handletextpad": 0.35,
                          "columnspacing": 0.8, "labelspacing": 0.4}
@@ -23,6 +25,12 @@ solver_legend_footer_labels = {"±1 temporal std": "±1 temporal\nstd",
                                "0.1% tolerance": "0.1%\ntolerance"}
 
 rc_params = parameters(tex=False)
+# Coarse-to-fine timestep comparisons; dashed lines remain distinct in grayscale.
+coupling_convergence_colors = {"coarse": "#DDA46F", "medium": "#70A9CF", "fine": "#82B39A"}
+coupling_convergence_linestyles = {"coarse": "--", "medium": "-.", "fine": "-"}
+coupling_convergence_legend_options = {"loc": "center", "frameon": False, "fontsize": 7,
+                                       "handlelength": 1.2, "labelspacing": 0.6}
+coupling_convergence_png_dpi = 300
 colors = {"reference": "#666666", "wifi_stiff": "#70A9CF",
           "hawc2_standalone_flexible": "#70A9CF", "hawc2_stiff": "#DDA46F", "hawc2_flexible": "#DDA46F",
           "openfast_stiff": "#82B39A", "openfast_flexible": "#82B39A"}
@@ -30,9 +38,14 @@ colors["hawc2_standalone_stiff"] = colors["hawc2_standalone_flexible"]
 labels = {"reference": "IEA report"}
 labels.update({model + "_" + flexibility: "-".join(solver_abbreviations[solver] for solver in pair)
                for model, pair in solver_pairs.items() for flexibility in ("stiff", "flexible")})
+labels.update({model: solver_abbreviations["openfast"] for model in standalone_openfast_models})
 reference_marker_size = 2.5
 markers = {"wifi_stiff": "o", "hawc2_stiff": "s", "openfast_stiff": "D",
            "hawc2_flexible": "s", "openfast_flexible": "D"}
+for flexibility in ("stiff", "flexible"):
+    colors["openfast_standalone_" + flexibility] = "#C9B675"
+    markers["openfast_standalone_" + flexibility] = "D"
+    markers["hawc2_standalone_" + flexibility] = "s"
 linestyles = {model: flexibility_linestyles["rigid" if model.endswith("stiff") else "flex"]
               for model in model_order}
 markerfaces = {model: flexibility_markerfaces["rigid" if model.endswith("stiff") else "flex"]
@@ -42,8 +55,21 @@ colors.update({"precursor": "#70A9CF", "power_law": "#DDA46F",
 labels.update({"precursor": "Precursor", "power_law": "Power law",
                "hub_height": "Hub height", "rated_speed": "Rated speed"})
 linestyles.update({"precursor": "-", "power_law": "--"})
+precursor_convergence_colors = {"previous": "#DDA46F", "current": "#70A9CF",
+                                "tolerance": "#666666", "bias": "#82B39A"}
+precursor_convergence_labels = {"change": "Window\nchange", "tolerance": "Trial\ntolerance",
+                                "bias": "Lateral mean\nmagnitude"}
+precursor_diagnostic_colors = {"full": "#DDA46F", "rotor": "#70A9CF",
+                               "fixed_current": "#82B39A", "point": "#70A9CF",
+                               "plane": "#DDA46F", "shape": "#B59ACB",
+                               "u": "#70A9CF", "v": "#DDA46F", "w": "#82B39A"}
 subplot_margins = {"left": 0.48, "right": 0.08, "bottom": 0.40, "top": 0.22}
 subplot_gaps = {"horizontal": 0.64, "vertical": 0.68}
+precursor_convergence_margins = {**subplot_margins, "left": 0.70, "top": 0.42}
+precursor_convergence_gaps = {**subplot_gaps, "vertical": 0.85}
+precursor_convergence_height = (settings.column_width - precursor_convergence_margins["left"]
+                               - precursor_convergence_margins["right"]
+                               - precursor_convergence_gaps["horizontal"]) / 2
 subplot_height = (settings.column_width - subplot_margins["left"]
                   - subplot_margins["right"] - subplot_gaps["horizontal"]) / 2
 
@@ -92,6 +118,14 @@ for flexibility in ("stiff", "flexible"):
     key = "kynema_hawc2_" + flexibility
     colors[key] = "#CC9BB4"
     markers[key] = "p"
+
+# OpenLB solver pairs are included in the shared case registry.
+for flexibility in ("stiff", "flexible"):
+    for model, color, marker in (("openlb_hawc2", "#A8B878", "s"),
+                                  ("openlb_openfast", "#A8B878", "D"),
+                                  ("openlb_wifi", "#A8B878", "o")):
+        colors[model + "_" + flexibility] = color
+        markers[model + "_" + flexibility] = marker
 
 turbulent_colors = {case: colors[model] for case, model in turbulent_models.items()}
 turbulent_labels = {case: labels[model] for case, model in turbulent_models.items()}
@@ -209,3 +243,46 @@ coordinate_titles = ("(a) ENU\nReference", f"(b) {solver_abbreviations['hawc2']}
                      f"(d) {solver_abbreviations['virtualfluids']} / {solver_abbreviations['walberla']}\n"
                      f"{solver_abbreviations['kynema']} / {solver_abbreviations['ellipsys']}-AL",
                      f"(e) {solver_abbreviations['ellipsys']}-BR\nNative flow", "(f) Exchange\nVia ENU")
+
+
+# Uniform profiles share square panel dimensions on text-width canvases.
+uniform_profile_height = (settings.text_width - subplot_margins["left"]
+                          - subplot_margins["right"] - 3 * subplot_gaps["horizontal"]) / 4
+
+# Shared velocity magnitude palette for snapshots and animations.
+precursor_velocity_colormap = "viridis"
+
+# Selected paper comparisons: fixed HAWC2 in case 1.1, fixed VF in cases 1.2/2.
+verification_reference_style = dict(color="#9BA6AD", linestyle="-", label="EL3D-H2 (AL)", zorder=1)
+verification_aerodynamic_height = (settings.text_width - subplot_margins["left"]
+                                   - subplot_margins["right"] - 2 * subplot_gaps["horizontal"]) / 3
+verification_structural_height = uniform_profile_height
+verification_legend_options = {"loc": "center", "frameon": False,
+                               "handlelength": 1.0, "handletextpad": 0.35}
+
+
+# Coupling timings: one bar axis spans the first three of four columns.
+coupling_profiling_height = 2.0
+coupling_profiling_margins = {**subplot_margins, "left": 0.58, "bottom": 0.95}
+coupling_profiling_gap = 0.28
+coupling_profiling_tick_rotation = 55
+coupling_profiling_legend_options = {"loc": "center", "frameon": False,
+                                     "title": "Turbine model"}
+
+# Compact legend beside the combined CFL/Mach parameter-space axis.
+coupling_parameter_legend_options = {"loc": "center", "frameon": False, "fontsize": 6,
+                                     "handlelength": 1.0, "labelspacing": 0.6}
+
+# Four thrust histories in a text-width 2 x 3 comparison.
+coupling_thrust_height = (settings.text_width - subplot_margins["left"]
+                          - subplot_margins["right"] - 2 * subplot_gaps["horizontal"]) / 3
+
+# Velocity and Mach height profiles with a third legend panel.
+coupling_power_law_height = (settings.text_width - subplot_margins["left"]
+                             - subplot_margins["right"] - 2 * subplot_gaps["horizontal"]) / 3
+
+# Proposed numerical-criteria domain, ordered fine to coarsest.
+numerical_region_colors = ("#82B39A", "#70A9CF", "#DDA46F")
+numerical_panel_height = coupling_power_law_height
+numerical_legend_options = {"loc": "center", "frameon": False, "fontsize": 6,
+                            "handlelength": 1.2, "labelspacing": 0.5}
