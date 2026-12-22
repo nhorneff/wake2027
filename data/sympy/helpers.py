@@ -1,14 +1,17 @@
 """Numerical Ritz equilibrium and shared frozen-inflow blade-element loads."""
 
+import json
 from math import factorial, prod
+import re
 
+import h5py
 import numpy as np
-from numpy.polynomial import Legendre, Polynomial
-from scipy.integrate import cumulative_trapezoid
-from scipy.interpolate import CubicSpline, interp1d
+from numpy.polynomial import Polynomial
+from scipy.interpolate import BSpline, CubicSpline, interp1d
 from scipy.linalg import block_diag, lu_factor, lu_solve
 from scipy.optimize import root
 from scipy.spatial.transform import Rotation
+import yaml
 
 from modal_solver_improved import curvature_kernel, rotation_kernel, spin_kernel
 
@@ -24,16 +27,54 @@ NW_P = np.array([[-1.64636754184988, 8.14821474772595, -12.1784861715161, 5.0265
     [-1.60622843516794, 7.42952711674470, -15.8594777074799, 11.6870163960092, -195.060865844227]])
 
 
+def capture_snapshot(paths, configuration, time):
+    run = paths['vf_h2']
+    inputs = yaml.load((run/'inputs.yaml').read_text(), Loader=yaml.CSafeLoader)
+    info = json.loads((run/'raw_info.json').read_text())
+    assert info['status'] == 'completed'
+    data = np.load(run/'coupling_diagnostics.npz')
+    sample = np.flatnonzero(data['time_in_s'] == time)[-1]
+    geometry_time = time-inputs['coupling']['dt_coupling_in_s']
+    omega = configuration['rotor_speed']*np.pi/30
+    pitch = np.deg2rad(configuration['pitch'])
+    orientation = Rotation.from_matrix(inputs['turbine']['h2_orientation'])
+    frames, velocities = [], []
+    for blade in range(3):
+        frame = (orientation*Rotation.from_euler('x',90,degrees=True)
+            * Rotation.from_euler('z',-omega*geometry_time)*Rotation.from_euler('x',-90,degrees=True)
+            * Rotation.from_euler('y',180-120*blade,degrees=True)
+            * Rotation.from_euler('x',inputs['turbine']['cone_in_deg'],degrees=True)
+            * Rotation.from_euler('z',-pitch+np.pi/2))
+        frames.append(frame.as_matrix())
+        velocities.append(frame.inv().apply(data['section_velocity_in_m_s'][sample,:,0,blade].T))
+    radial = np.loadtxt(run/'turbine/coupled_radial_wt0.dat', skiprows=4)
+    with h5py.File(run/'turbine/coupled_wt0.hdf5') as store:
+        descriptions = store['attribute_descriptions'].asstr()[:]
+        native = store['block0000/data'][-1]
+        columns = [next(i for i,d in enumerate(descriptions) if re.search(
+            rf'elastic (?:Deflection|Rotation) blade1 {component} .*s/S=\s*1\.0+',d)) for component in ('Dy','Dx','Rz')]
+        target = np.r_[native[columns]*[1,-1,1],
+            native[next(i for i,d in enumerate(descriptions) if d.strip()=='Aero rotor power')]*1000,
+            native[next(i for i,d in enumerate(descriptions) if d.strip()=='Aero rotor thrust')]*1000]
+    np.savez_compressed(paths['snapshot'], time_in_s=time, geometry_time_in_s=geometry_time,
+        source_run_id=info['run_id'], source_path=str(run/'coupling_diagnostics.npz'),
+        inputs_json=json.dumps(inputs), configuration_json=json.dumps(configuration),
+        span_in_m=radial[:,0], velocity_global_in_m_s=data['section_velocity_in_m_s'][sample,:,0],
+        velocity_root_in_m_s=np.array(velocities), root_to_global=np.array(frames),
+        point_position_in_m=data['point_position_in_m'][sample,:,0],
+        native_vf_h2_prediction=target, native_alpha_deg=radial[:,3],
+        native_normal_N_m=radial[:,22]*1000, native_tangential_N_m=-radial[:,21]*1000)
+
+
 def matrix_kernel(kernel, *values):
     return np.stack(np.broadcast_arrays(*kernel(*values)), axis=-1).reshape(-1, 3, 3)
 
 
 def legendre_basis(span, length, count):
-    eta = np.asarray(span) / length
-    functions = [Legendre.basis(i) for i in range(count)]
-    derivative = np.column_stack([p(2 * eta - 1) / length for p in functions])
-    values = np.column_stack([(p.integ()(2 * eta - 1) - p.integ()(-1)) / 2 for p in functions])
-    return values, derivative
+    interior = (1-np.cos(np.linspace(0, np.pi, count-1)))/2
+    knots = np.r_[np.zeros(4), interior[1:-1], np.ones(4)]
+    spline = BSpline(knots, np.eye(count+1), 3)
+    return spline(np.asarray(span)/length)[:,1:], spline.derivative()(np.asarray(span)/length)[:,1:]/length
 
 
 def bardell_basis(span, length, count):
@@ -65,13 +106,18 @@ class FrozenRotor:
         self.hub = np.array([0, 0, self.root_radius])
         self.density = inputs['turbine']['density_in_kg_m3']
         self.pitch_rotation = Rotation.from_euler('z', self.pitch).as_matrix()
-        self.sections = (np.arange(settings['aerodynamic_sections']) + .5) * self.length / settings['aerodynamic_sections']
-        self.widths = np.full(len(self.sections), self.length / len(self.sections))
+        angles = (np.arange(settings['aerodynamic_sections']) + .5) * np.pi / settings['aerodynamic_sections']
+        self.sections = self.length * (1 - np.cos(angles)) / 2
+        self.widths = np.diff(np.r_[0, (self.sections[:-1]+self.sections[1:])/2, self.length])
         self.velocities = velocities
         self.maximum_iterations = settings['maximum_iterations']
+        self.load_steps = settings['load_steps']
+        self.maximum_increment = settings['maximum_coordinate_increment']
+        self.jacobian_step = settings['jacobian_step']
         self.tolerance = settings['equilibrium_tolerance']
         self.n_functions = settings['analysis_functions']
         self.integration_order = settings['integration_order']
+        self.sampling_fraction = settings['velocity_sampling_chord_fraction']
         self.properties = blade['structure']['elastic_properties']
         stiffness = self.properties['stiffness_matrix']
         self.stiffness_grid = np.asarray(stiffness['grid']) * self.length
@@ -99,8 +145,9 @@ class FrozenRotor:
         ac = np.interp(self.sections, foil_positions, [foils[f['name']]['aerodynamic_center'] for f in shape['airfoils']])
         offset = np.interp(self.sections / self.length, shape['section_offset_y']['grid'], shape['section_offset_y']['values'])
         self.arm = self.chord * ac - offset
+        self.sampling_arm = self.chord * self.sampling_fraction - offset
         flow = inputs['flow']
-        self.smearing_width = flow['reference_diameter_in_m'] / flow['nodes_per_diameter'] / 2 * flow['smearing_width_per_dx_fine']
+        self.smearing_width = flow['reference_diameter_in_m'] / flow['nodes_per_diameter'] * flow['smearing_width_per_dx_fine']
         radii = self.sections + self.root_radius
         self.vortex_radii = np.r_[self.root_radius, (radii[:-1] + radii[1:])/2, self.root_radius + self.length]
         self.h = self.vortex_radii[None, :] - radii[:, None]
@@ -140,7 +187,9 @@ class FrozenRotor:
     def aerodynamic_loads(self, position, frame, *, mr86=False):
         arm = np.einsum('pij,pj->pi', frame, np.column_stack((0*self.arm, self.arm, 0*self.arm)))
         aero_position = position + arm
-        moving_position = position if mr86 else aero_position
+        sample_position = position + np.einsum('pij,pj->pi', frame,
+            np.column_stack((0*self.sampling_arm, self.sampling_arm, 0*self.sampling_arm)))
+        moving_position = position if mr86 else sample_position
         relative = self.velocities - np.cross(self.speed*self.axis, moving_position + self.hub)
         base = relative @ self.pitch_rotation
         vortex_phi = np.interp(self.vortex_radii, self.sections+self.root_radius,
@@ -183,6 +232,8 @@ class FrozenRotor:
         moment = moment_ac + np.cross(arm, force)
         thrust = np.sum((force @ self.axis)*self.widths)
         torque = np.sum(((np.cross(aero_position+self.hub, force)+moment_ac) @ self.axis)*self.widths)
+        if mr86:
+            torque = np.sum((np.cross(position+self.hub, force) @ self.axis)*self.widths)
         return force, moment, np.array([self.speed*torque, thrust]), np.rad2deg(alpha)
 
 
@@ -190,12 +241,18 @@ class ImprovedRitz:
     def __init__(self, rotor):
         self.rotor = rotor
         self.count = rotor.n_functions
-        knots = rotor.stiffness_grid
+        self.load_scale = 1.
+        knots = np.unique(np.r_[rotor.stiffness_grid,
+            rotor.length*(1-np.cos(np.linspace(0,np.pi,self.count-1)))/2])
         nodes, weights = np.polynomial.legendre.leggauss(rotor.integration_order)
         self.span = ((knots[:-1,None]+knots[1:,None])/2 + np.diff(knots)[:,None]*nodes/2).ravel()
         self.weights = (np.diff(knots)[:,None]*weights/2).ravel()
         self.N, self.D = legendre_basis(self.span, rotor.length, self.count)
         self.Na, self.Da = legendre_basis(rotor.sections, rotor.length, self.count)
+        self.rotation_N = np.tile(self.N[:,None,:], (1,3,1))
+        self.rotation_D = np.tile(self.D[:,None,:], (1,3,1))
+        self.aero_rotation_N = np.tile(self.Na[:,None,:], (1,3,1))
+        self.tip_rotation_N = np.tile(legendre_basis(np.array([rotor.length]), rotor.length, self.count)[0][:,None,:], (1,3,1))
         self.reference, self.frames, self.metric, self.tangent = rotor.reference(self.span)
         self.stiffness = rotor.stiffness(self.span)
         self.aero_reference, self.aero_frames, _, _ = rotor.reference(rotor.sections)
@@ -216,14 +273,15 @@ class ImprovedRitz:
             - self.residual(self.q-step*e, aerodynamic=False))/(2*step) for e in np.eye(len(self.q))])
         self.preconditioner = lu_factor(tangent)
         self.q = -lu_solve(self.preconditioner, base)
+        self.solved = False
 
     def residual(self, coordinates, *, aerodynamic=True):
         r = self.rotor
         q = coordinates.reshape(6, self.count).T
         displacement = r.length*self.N @ q[:,:3]
         tangent = self.tangent + r.length*self.D @ q[:,:3]
-        angles = self.N @ q[:,3:]
-        angle_s = (self.D @ q[:,3:]) / self.metric[:,None]
+        angles = np.einsum('pin,ni->pi', self.rotation_N, q[:,3:])
+        angle_s = np.einsum('pin,ni->pi', self.rotation_D, q[:,3:]) / self.metric[:,None]
         elastic = matrix_kernel(rotation_kernel, *angles.T)
         spin = matrix_kernel(spin_kernel, *angles.T)
         curvature_jac = matrix_kernel(curvature_kernel, *angles.T, *angle_s.T)
@@ -236,39 +294,52 @@ class ImprovedRitz:
         spin_global = elastic @ spin
         offset = np.einsum('pij,pj->pi', frame, self.offset)
         radius = self.reference + displacement + r.hub + offset
-        centrifugal = self.mass[:,None]*r.speed**2*(radius - (radius @ r.axis)[:,None]*r.axis)
+        centrifugal = self.load_scale*self.mass[:,None]*r.speed**2*(radius - (radius @ r.axis)[:,None]*r.axis)
         local_axis = np.einsum('pji,j->pi', frame, r.axis)
         inertia_axis = np.einsum('pij,pjk,pk->pi', frame, self.inertia_cg, local_axis)
-        centrifugal_moment = np.cross(offset, centrifugal) + r.speed**2*np.cross(inertia_axis, r.axis)
+        centrifugal_moment = np.cross(offset, centrifugal) + self.load_scale*r.speed**2*np.cross(inertia_axis, r.axis)
         wr = self.weights*self.metric
         translation = r.length*(self.D.T @ (self.weights[:,None]*force) - self.N.T @ (wr[:,None]*centrifugal))
-        rotation = -self.N.T @ (self.weights[:,None]*np.einsum('pji,pj->pi', spin_global, np.cross(tangent, force)))
-        rotation += self.N.T @ (wr[:,None]*np.einsum('pji,pj->pi', curvature_jac, m0))
-        rotation += self.D.T @ (self.weights[:,None]*np.einsum('pji,pj->pi', spin, m0))
-        rotation -= self.N.T @ (wr[:,None]*np.einsum('pji,pj->pi', spin_global, centrifugal_moment))
+        rotation = -np.einsum('pin,pi,p->ni', self.rotation_N, np.einsum('pji,pj->pi', spin_global, np.cross(tangent, force)), self.weights)
+        rotation += np.einsum('pin,pi,p->ni', self.rotation_N, np.einsum('pji,pj->pi', curvature_jac, m0), wr)
+        rotation += np.einsum('pin,pi,p->ni', self.rotation_D, np.einsum('pji,pj->pi', spin, m0), self.weights)
+        rotation -= np.einsum('pin,pi,p->ni', self.rotation_N, np.einsum('pji,pj->pi', spin_global, centrifugal_moment), wr)
         if aerodynamic:
-            aero_angles = self.Na @ q[:,3:]
+            aero_angles = np.einsum('pin,ni->pi', self.aero_rotation_N, q[:,3:])
             aero_elastic = matrix_kernel(rotation_kernel, *aero_angles.T)
             aero_frame = aero_elastic @ self.aero_frames
             aero_spin = aero_elastic @ matrix_kernel(spin_kernel, *aero_angles.T)
             position = self.aero_reference + r.length*self.Na @ q[:,:3]
             f, m, self.integrated, self.alpha = r.aerodynamic_loads(position, aero_frame)
             self.force, self.moment = f, m
-            translation -= r.length*self.Na.T @ (r.widths[:,None]*f)
-            rotation -= self.Na.T @ (r.widths[:,None]*np.einsum('pji,pj->pi', aero_spin, m))
+            translation -= self.load_scale*r.length*self.Na.T @ (r.widths[:,None]*f)
+            rotation -= self.load_scale*np.einsum('pin,pi,p->ni', self.aero_rotation_N,
+                np.einsum('pji,pj->pi', aero_spin, m), r.widths)
         return np.column_stack((translation, rotation)).T.ravel()
 
     def solve(self):
-        solution = root(lambda q: lu_solve(self.preconditioner, self.residual(q)), self.q,
-                        tol=self.rotor.tolerance, options={'maxfev': self.rotor.maximum_iterations*len(self.q)})
-        self.q = solution.x
+        if not self.solved:
+            self.q *= 0
+        increments = self.rotor.jacobian_step*np.eye(len(self.q))
+        for self.load_scale in ([1.] if self.solved else self.rotor.load_steps):
+            for _ in range(self.rotor.maximum_iterations):
+                residual = lu_solve(self.preconditioner, self.residual(self.q))
+                if np.max(abs(residual)) < self.rotor.tolerance:
+                    break
+                jacobian = np.column_stack([lu_solve(self.preconditioner,
+                    self.residual(self.q+delta)-self.residual(self.q-delta)) / (2*self.rotor.jacobian_step)
+                    for delta in increments])
+                step = np.linalg.solve(jacobian, -residual)
+                self.q += step*min(1., self.rotor.maximum_increment/np.max(abs(step)))
+            assert np.max(abs(residual)) < self.rotor.tolerance, 'Nonlinear Ritz equilibrium did not converge'
         residual = lu_solve(self.preconditioner, self.residual(self.q))
-        assert np.max(abs(residual)) < self.rotor.tolerance, solution.message
+        assert np.max(abs(residual)) < self.rotor.tolerance, 'Nonlinear Ritz equilibrium did not converge'
         N, _ = legendre_basis(np.array([self.rotor.length]), self.rotor.length, self.count)
         q = self.q.reshape(6, self.count).T
         displacement = self.rotor.length*(N @ q[:,:3])[0]
-        elastic = matrix_kernel(rotation_kernel, *(N @ q[:,3:]).T)[0]
+        elastic = matrix_kernel(rotation_kernel, *np.einsum('pin,ni->pi', self.tip_rotation_N, q[:,3:]).T)[0]
         torsion = Rotation.from_matrix(elastic).as_rotvec()[2]
+        self.solved = True
         return np.r_[displacement[:2], np.rad2deg(torsion), self.integrated], float(np.max(abs(residual)))
 
 
@@ -309,8 +380,9 @@ class MR86Ritz:
         # and pitch only; dynamic twist enters its aerodynamic incidence.
         material = Rotation.from_rotvec(np.column_stack((0*theta, 0*theta, -r.twist(r.sections)))).as_matrix()
         section_force = np.einsum('pji,pj->pi', material, force)
-        arm_root = np.einsum('pij,pj->pi', material, self.shear_center)
-        section_moment = moment[:,2] - np.cross(arm_root, force)[:,2]
+        arm_root = np.einsum('pij,pj->pi', frame, np.column_stack((0*theta, r.arm, 0*theta)))
+        moment_ac = moment[:,2] - np.cross(arm_root, force)[:,2]
+        section_moment = moment_ac - (r.arm-self.shear_center[:,1])*section_force[:,0]
         load = np.r_[self.B[0].T @ (r.widths*section_force[:,0]),
                      self.B[0].T @ (r.widths*section_force[:,1]), self.axial_force,
                      self.T[0].T @ (r.widths*section_moment)]

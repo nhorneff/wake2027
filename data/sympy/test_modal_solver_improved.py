@@ -5,41 +5,48 @@ Writes both predictions and fails unless all five errors are at most 1% and
 the improved solver beats MR86 in each quantity.
 """
 
+import argparse
 import json
 from pathlib import Path
-import sys
 from time import perf_counter
 
 import numpy as np
 from scipy.integrate import cumulative_trapezoid
 import yaml
 
-from helpers import FrozenRotor, ImprovedRitz, MR86Ritz
+from helpers import FrozenRotor, ImprovedRitz, MR86Ritz, capture_snapshot
 
 
 #%% The report outputs are used only for scoring, never to determine the loads
 started = perf_counter()
 folder = Path(__file__).resolve().parent
-input_file = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else folder / 'modal_solver_improved.yaml'
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('inputs', nargs='?', default=str(folder/'modal_solver_improved.yaml'))
+parser.add_argument('--capture', action='store_true', help='Refresh the frozen snapshot from the configured completed VF–H2 run')
+arguments = parser.parse_args()
+input_file = Path(arguments.inputs).resolve()
 settings = yaml.load(input_file.read_text(), Loader=yaml.CSafeLoader)
 paths = {key: (input_file.parent / value).resolve() for key, value in settings['paths'].items()}
 document = yaml.load(paths['turbine'].read_text(), Loader=yaml.CSafeLoader)
 reference = yaml.load(paths['reference'].read_text(), Loader=yaml.CSafeLoader)
 case = next(c for c in reference['cases'] if c['configuration']['wind_speed'] == settings['wind_speed_in_m_s'])
 distributed = case['outputs']['distributed']
-targets = np.array([distributed['blade_translation_deflection_x_pitching']['values'][-1],
+report_targets = np.array([distributed['blade_translation_deflection_x_pitching']['values'][-1],
     distributed['blade_translation_deflection_y_pitching']['values'][-1],
     distributed['blade_rotation_deflection_z_pitching']['values'][-1],
     case['outputs']['integrated']['mechanical_power'], case['outputs']['integrated']['rotor_thrust']])
 
 
 #%% Hold absolute section velocities fixed in the rotating blade-root frames
+if arguments.capture:
+    capture_snapshot(paths, case['configuration'], settings['snapshot_time_in_s'])
 snapshot = np.load(paths['snapshot'])
+targets = snapshot['native_vf_h2_prediction']
 assert float(snapshot['time_in_s']) == settings['snapshot_time_in_s']
 inputs = json.loads(str(snapshot['inputs_json']))
 rotors = []
 for velocity in snapshot['velocity_root_in_m_s']:
-    rotor = FrozenRotor(document, case['configuration'], velocity, settings, inputs)
+    rotor = FrozenRotor(document, json.loads(str(snapshot['configuration_json'])), velocity, settings, inputs)
     grid = np.linspace(0, rotor.length, 2001)
     arc = cumulative_trapezoid(rotor.reference(grid)[2], grid, initial=0)
     section_arc = np.interp(rotor.sections, grid, arc)
@@ -54,8 +61,9 @@ results = {}
 names = ('flap_m', 'edge_m', 'torsion_deg', 'power_W', 'thrust_N')
 for label, solver in (('mr86', MR86Ritz), ('improved', ImprovedRitz)):
     predictions, residuals, profiles = [], [], []
+    model = solver(rotors[0])
     for rotor in rotors:
-        model = solver(rotor)
+        model.rotor = rotor
         prediction, residual = model.solve()
         predictions.append(prediction)
         residuals.append(residual)
@@ -69,7 +77,8 @@ for label, solver in (('mr86', MR86Ritz), ('improved', ImprovedRitz)):
 
 
 #%% Preserve diagnostics even when the requested accuracy has not been reached
-summary = dict(reference=str(paths['reference']), targets=dict(zip(names, targets.tolist())),
+summary = dict(reference='VF–HAWC2 at the frozen velocity sample', targets=dict(zip(names, targets.tolist())),
+    secondary_report=str(paths['reference']), report_targets=dict(zip(names, report_targets.tolist())),
     snapshot=str(paths['snapshot']), source_run_id=str(snapshot['source_run_id']),
     snapshot_time_in_s=float(snapshot['time_in_s']), results=results, elapsed_seconds=perf_counter()-started)
 mr_error = np.array(list(results['mr86']['relative_error'].values()))
