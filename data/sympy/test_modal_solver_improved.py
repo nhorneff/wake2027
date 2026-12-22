@@ -46,14 +46,14 @@ assert float(snapshot['time_in_s']) == settings['snapshot_time_in_s']
 inputs = json.loads(str(snapshot['inputs_json']))
 rotors = []
 for velocity in snapshot['velocity_root_in_m_s']:
-    rotor = FrozenRotor(document, json.loads(str(snapshot['configuration_json'])), velocity, settings, inputs)
-    grid = np.linspace(0, rotor.length, 2001)
-    arc = cumulative_trapezoid(rotor.reference(grid)[2], grid, initial=0)
-    section_arc = np.interp(rotor.sections, grid, arc)
-    rotor.velocities = np.column_stack([np.interp(section_arc, snapshot['span_in_m'], component)
-                                       for component in velocity.T])
+    rotor = FrozenRotor(document, json.loads(str(snapshot['configuration_json'])), velocity, settings, inputs, snapshot)
+    induction = snapshot['native_induction_RP_m_s']
+    corrected = velocity + induction[:,1,None]*rotor.axis - induction[:,0,None]*rotor.pitch_rotation[:,1]
+    rotor.velocities = np.column_stack([np.interp(rotor.section_arc, snapshot['span_in_m'], component)
+                                       for component in corrected.T])
     rotors.append(rotor)
 print(f"Frozen VF–H2: {snapshot['source_run_id']}, t={float(snapshot['time_in_s']):g} s; three blades.")
+print('The recorded HAWC2 smearing correction is held fixed with the VF velocities.')
 
 
 #%% Every model sees identical polars, operation, velocity samples and correction
