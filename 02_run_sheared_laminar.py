@@ -12,7 +12,6 @@ from os.path import relpath
 from pathlib import Path
 import shutil
 import subprocess
-import json
 import sys
 from tempfile import TemporaryDirectory
 
@@ -28,6 +27,11 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--solver", required=True, choices=case_solvers["sheared_laminar"])
 parser.add_argument("--blade", required=True, choices=blade_options)
 parser.add_argument("--inputs", type=Path, default=script_path.with_name("02_inputs_sheared_laminar.yaml"))
+parser.add_argument("--raw", help="Override paths.raw; relative to the input YAML")
+parser.add_argument("--dt_coupling_in_s", "--dt-coupling-in-s", type=float)
+parser.add_argument("--n_flow_steps_per_coupling", "--n-flow-steps-per-coupling", type=int)
+parser.add_argument("--n_turbine_steps_per_coupling", "--n-turbine-steps-per-coupling", type=int)
+parser.add_argument("--time_stop_in_s", "--time-stop-in-s", type=float)
 args = parser.parse_args()
 if args.blade not in case_blades["sheared_laminar"][args.solver]:
     parser.error(args.solver + " supports --blade=" + ", ".join(case_blades["sheared_laminar"][args.solver]) + " for this case")
@@ -73,11 +77,13 @@ from eddyson.performance.cpu import cpu_energy_meter
 from eddyson.performance.gpu import gpu_energy_meter
 from eddyson.performance.metrics import compute_metrics
 from eddyson.performance.timer import timer
+from helpers import RunStorage, apply_terminal_overrides, log_terminal_overrides
 
 
 #%% Terminal selection and shared inputs
 inputs_file = args.inputs.resolve()
 settings = yaml.safe_load(inputs_file.read_text())
+terminal_overrides = apply_terminal_overrides(settings, args)
 settings["turbine"]["blade_flexibility"] = args.blade_flexibility
 paths = {name: (inputs_file.parent / value).resolve() for name, value in settings["paths"].items()}
 coupling = SerialCouplingParameters(**settings["coupling"])
@@ -95,15 +101,10 @@ reference_case = next(case for case in reference_cases
                       if case["configuration"]["wind_speed"] == settings["simulation"]["wind_speed_in_m_s"])
 operation = reference_case["configuration"]
 
-#%% Fitted precursor power law
-manifest = yaml.safe_load(paths["precursor_manifest"].read_text())
-precursor_raw = Path(manifest["parameters_json"]).parent
-precursor_id = manifest["run_id"]
-fit_path = paths["post_data"] / f"precursor_{precursor_id}.json"
-fit = json.loads(fit_path.read_text())["power_law"]
-wind_speed = fit["reference_velocity_in_m_s"]
-hub_height = fit["reference_height_in_m"]
-shear_exponent = fit["alpha"]
+#%% Prescribed power law
+wind_speed = settings["simulation"]["wind_speed_in_m_s"]
+hub_height = flow["power_law"]["reference_height_in_m"]
+shear_exponent = flow["power_law"]["alpha"]
 
 #%% Run directories and provenance
 run_id = datetime.now(timezone.utc).strftime("%Y%m%dt%H%M%S_%fz")
@@ -112,11 +113,11 @@ run_path = storage.raw_path
 coupled_path = run_path / "turbine"
 coupled_path.mkdir(parents=True, exist_ok=True)
 (run_path / "inputs.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))
+shutil.copyfile(inputs_file, run_path / "inputs_source.yaml")
+log_terminal_overrides(storage, terminal_overrides)
 shutil.copyfile(script_path, run_path / script_path.name)
 shutil.copyfile(script_path.with_name("settings.py"), run_path / "settings.py")
 shutil.copyfile(paths["reference"], run_path / "reference.yaml")
-shutil.copyfile(fit_path, run_path / "precursor_fit.json")
-shutil.copyfile(paths["precursor_manifest"], run_path / "precursor.yaml")
 if not args.standalone and args.flow_solver == "virtualfluids":
     paths["vf_scratch"].mkdir(parents=True, exist_ok=True)
     vf_directory = TemporaryDirectory(prefix=args.turbine + "_", dir=paths["vf_scratch"])
@@ -199,7 +200,7 @@ with clock.time("initialization"):
             diameter = float(np.atleast_1d(h2.get_diameter())[0])
             native_rotor_xyz = h2.get_rotor_position()
         native_rotor = turbine_transform.xyz2enh(np.asarray(native_rotor_xyz)) + np.asarray(turbine["origin_in_m"])
-        # Align the model's physical hub with the precursor reference height.
+        # Align the model's physical hub with the power-law reference height.
         height_shift = hub_height - native_rotor[2]
         htc.new_htc_structure.orientation.base.inipos[2] -= float(height_shift)
         native_rotor[2] = hub_height
@@ -451,7 +452,8 @@ performance = dict(
 result = dict(
     run_id=run_id, solver_name=args.solver, turbine=args.turbine, flow_solver=args.flow_solver, standalone=args.standalone, blade_flexibility=blade_flexibility, native_model=native_model,
     run_path=str(run_path), inputs=settings, operating_point=operation,
-    shear=dict(**fit, precursor_fit_path=str(fit_path)),
+    shear=dict(reference_velocity_in_m_s=wind_speed, reference_height_in_m=hub_height,
+               alpha=shear_exponent),
     geometry=(dict(diameter_in_m=diameter) if args.standalone else dict(diameter_in_m=diameter, grid_reference_diameter_in_m=grid_diameter, dx_fine_in_m=dx_fine, smearing_width_in_m=epsilon)),
     hardware=hardware_info,
     performance=performance,

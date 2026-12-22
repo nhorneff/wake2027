@@ -1,10 +1,10 @@
 paths:
+  wifi_source: ../reference_repos/wifi-kernel-debug
   wifi_model: ../reference_repos/IEA-22-280-RWT/windIO/IEA-22-280-RWT.yaml
   hawc2_model: ../reference_repos/IEA-22-280-RWT/HAWC2/IEA-22-280-RWT-Monopile
   reference: ../dynamiks/docs/notebooks/fast_actuator_line/data/steady_states/HAWC2/iea-22-280-rwt-steady-states-hawc2.yaml
   raw: raw/sheared_laminar
   vf_scratch: /dev/shm/wake2027_sheared
-  precursor_manifest: raw/precursor.yaml
   post_data: post/data
 simulation:
   time_stop_in_s: 200.0
@@ -17,13 +17,17 @@ coupling:
   n_flow_steps_per_coupling: 1
   n_turbine_steps_per_coupling: 2
 flow:
+  power_law:
+    reference_height_in_m: 170.0  # IEA 22 MW hub height
+    alpha: 0.20
   openlb:
     backend: gpu
+    collision_model: HRRBGK
     # Single precision reduces GPU storage; domain, spacing and clock stay unchanged.
     precision: float32
     acceleration: [0.0, 0.0, 0.0]
     smagorinsky_constant: 0.0
-    hrr_hybrid: 0.99
+    hrr_hybrid: 0.99  # HRRBGK: 99% population stress, 1% finite-difference stress.
     slip_bottom: true
     slip_top: true
   reference_diameter_in_m: 284.0
@@ -120,6 +124,8 @@ turbine:
       maximum_structural_timestep: 0.001
       non_circulatory_terms: true
       include_torsion: true
+      include_bending_coupling: true
+      include_geometric_torsion: false
   hawc2:
     master_htc: htc/iea_22mw_rwt_steps.htc
     initial_condition: 1
@@ -160,7 +166,7 @@ debug:
 
 # Match HAWC2 init_AL: vortex-based missing-induction correction with the same
 # actuator smearing width. This differs from the paper's uncorrected setup.
-# --turbine=wifi uses the wifi-flex worktree mirroring MR 86. FlexRotor uses
+# WiFi uses paths.wifi_source (debug/turbine-kernels), retaining K45. FlexRotor uses
 # eight retained modes, residual flexibility and the native modal damping.
 # Bending curvature is assembled in fixed pitching axes; material twist rotates
 # stiffness, inertial offsets and load/motion maps consistently at each station.
@@ -170,14 +176,14 @@ debug:
 # enter the aerodynamic loads. Convert native fluid reactions to turbine loads.
 # Use zero gravity from turbine.gravity_in_m_s2, including in the modal model.
 # Flexible IEA 22 MW: HAWC2 BEM versus VF–HAWC2, both for 200 s.
-# Use the precursor notebook's unscaled log-space fitted power law in both solvers.
+# Use U(z) = 11 * (z / 170)**0.20 m/s in all solvers.
 # Preserve the uniform case's nominal 11 m/s prescribed speed/pitch, zero
 # gravity and reference geometry (6 deg tilt, 4 deg cone).
-# The fit supplies the actual hub speed.
+# simulation.wind_speed_in_m_s supplies the power-law hub speed.
 # VF: steady power-law inlet/initial field, lateral periodicity, slip ground/top,
-# no SGS, pressure forcing or imposed fluctuations. Hub is at the fitted height.
+# no SGS, pressure forcing or imposed fluctuations. Hub is at 170 m.
 # VF uses pyfluids PowerLawIC and PowerLawVelocityBC. HAWC2 uses native
-# shear_format 3 with the fitted exponent and center_pos0 at the fitted height.
+# shear_format 3 with alpha=0.20 and center_pos0 at the 170 m hub height.
 # Translate the entire HAWC2 structure vertically so its physical hub is 170 m;
 # this preserves rotor geometry while aligning both native power-law profiles.
 # Record blade-1 alpha, rotor-plane pn/pt and elastic deflection at r/R=0.75,
@@ -190,4 +196,9 @@ debug:
 # OpenLB (--solver=OLB-H2 or OLB-wiFI; uniform also OLB-OF) uses the selected CPU/CUDA backend with a
 # D3Q19 grid at the finest spacing throughout the domain, without refinement.
 # OpenLB uses its own Smagorinsky coefficient above; QR/AMD coefficients do not apply.
-# Initialize and impose the fitted power law; use full-slip ground/top and no SGS.
+# Initialize and impose the prescribed power law; use full-slip ground/top and no SGS.
+
+# Keep the validated K45 model as the production default. The optional
+# include_geometric_torsion response correction reduces torsional error in
+# compare_turbine_kernels.ipynb, but its aerodynamic feedback worsens flapwise
+# agreement there; it is not yet validated for the sheared CFD cases.
