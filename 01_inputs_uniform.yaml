@@ -1,4 +1,5 @@
 paths:
+  wifi_source: ../reference_repos/wifi-kernel-debug
   hawc2_model: ../reference_repos/IEA-22-280-RWT/HAWC2/IEA-22-280-RWT-Monopile
   openfast_model: ../reference_repos/IEA-22-280-RWT/OpenFAST
   openfast_library: ../reference_repos/openfast/build/modules/openfast-library/libopenfastlib.so
@@ -19,11 +20,13 @@ coupling:
 flow:
   openlb:
     backend: gpu
-    # Single precision reduces GPU storage; domain, spacing and clock stay unchanged.
+    collision_model: HRRBGK
+    # Domain and nested 2:1 refinement use the shared flow settings below.
+    # FP32 controls arithmetic/storage; the coupling clock remains the finest step.
     precision: float32
     acceleration: [0.0, 0.0, 0.0]
     smagorinsky_constant: 0.17
-    hrr_hybrid: 0.99
+    hrr_hybrid: 0.99  # HRRBGK: 99% population stress, 1% finite-difference stress.
     slip_bottom: false
     slip_top: true
   reference_diameter_in_m: 284.0
@@ -41,8 +44,8 @@ flow:
     verbose: -1
     plot_interval: -1
     checkpoint_interval: -1
-  rotor_center_in_D: [4.0, 4.0, 4.0]
-  domain_bounds_in_D: [[0.0, 0.0, 0.0], [8.0, 8.0, 8.0]]
+  rotor_center_in_D: [6.0, 6.0, 6.0]
+  domain_bounds_in_D: [[0.0, 0.0, 0.0], [12.0, 12.0, 12.0]]
   refinement_extents_in_D: [[[-1.0, -1.0, -1.0], [3.0, 1.0, 1.0]]]
   smearing_width_per_dx_fine: 2.011739214441018
   viscosity_in_m2_s: 1.56e-5
@@ -93,6 +96,8 @@ turbine:
       maximum_structural_timestep: 0.001
       non_circulatory_terms: true
       include_torsion: true
+      include_bending_coupling: true
+      include_geometric_torsion: false
 performance:
   gpu_index: 0
   sample_interval_in_s: 1.0
@@ -103,7 +108,7 @@ debug:
 
 # Match HAWC2 init_AL: vortex-based missing-induction correction with the same
 # actuator smearing width. This differs from the paper's uncorrected setup.
-# --turbine=wifi uses the wifi-flex worktree mirroring MR 86. FlexRotor uses
+# WiFi uses paths.wifi_source (debug/turbine-kernels), retaining K45. FlexRotor uses
 # eight retained modes, residual flexibility and the native modal damping.
 # Bending curvature is assembled in fixed pitching axes; material twist rotates
 # stiffness, inertial offsets and load/motion maps consistently at each station.
@@ -122,6 +127,13 @@ debug:
 # Standalone meters CPU packages; coupled runs also meter the GPU board.
 # Energy is machine-wide, without idle subtraction.
 
-# OpenLB (--solver=OLB-H2 or OLB-wiFI; uniform also OLB-OF) uses the selected CPU/CUDA backend with a
-# D3Q19 grid at the finest spacing throughout the domain, without refinement.
+# Uniform OpenLB uses the same domain bounds, background spacing and refinement boxes as VF.
+# Vertex-centered Lagrava coupling follows OpenLB examples/gridRefinement/vertexCentered/sphere3d.
+# One interior box per level is nested and background-aligned; the D3Q19 coarse
+# lattice overlaps its fine patch. dt is the finest step; coarser steps scale by 2.
 # OpenLB uses its own Smagorinsky coefficient above; QR/AMD coefficients do not apply.
+
+# Keep the validated K45 model as the production default. The optional
+# include_geometric_torsion response correction reduces torsional error in
+# compare_turbine_kernels.ipynb, but its aerodynamic feedback worsens flapwise
+# agreement there; it is not yet validated for the sheared CFD cases.
