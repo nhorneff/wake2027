@@ -1,6 +1,6 @@
 #%% Imports
-"""Run: python3 wake2027/03_run_sheared_turbulent.py --solver=VF-H2 --blade=flex.
-Inputs: inputs_sheared_turbulent.yaml, or --inputs=/path/to/inputs.yaml.
+"""Run: python3 wake2027/04_run_sheared_turbulent.py --solver=VF-H2 --blade=flex.
+Inputs: 04_inputs_sheared_turbulent.yaml, or --inputs=/path/to/inputs.yaml.
 Use --help for supported solver and blade names. Add --verify for the verification case.
 """
 
@@ -16,7 +16,6 @@ import sys
 from time import perf_counter
 
 from settings import blade_options, case_blades, case_solvers, solver_options, turbulent_solver_cases
-from helpers import RunStorage
 
 script_path = Path(__file__).resolve()
 parser = argparse.ArgumentParser(description=__doc__)
@@ -29,13 +28,25 @@ if args.blade not in case_blades["sheared_turbulent"][args.solver]:
     parser.error(args.solver + " supports --blade=" + ", ".join(case_blades["sheared_turbulent"][args.solver]) + " for this case")
 vars(args).update(solver_options[args.solver])
 args.blade_flexibility = blade_options[args.blade]
+import yaml
+
+if args.turbine == "wifi":
+    wifi_inputs = yaml.safe_load(args.inputs.resolve().read_text())
+    wifi_source = (args.inputs.resolve().parent / wifi_inputs["paths"]["wifi_source"]).resolve()
+    sys.path.insert(0, str(wifi_source / "src"))
+
+from helpers import RunStorage
+if args.flow_solver == 'openlb':
+    from pyopenlb import SimulationConfig as OpenLBConfig
+    from dynamiks.openlb import OpenLBFlowSimulation
+    from helpers import OpenLBPrecursorInflow, OpenLBProbeRecorder
+
 if args.flow_solver == 'walberla':
     from walberla_wind import SimulationConfig as WaLBerlaConfig, GridRefinement as WaLBerlaRefinement, LogLawProfile, RoughWall
     from dynamiks.walberla import WaLBerla_MPI_FlowSimulation
     from dynamiks.walberla.helpers import PrecursorInflow, WaLBerlaProbeRecorder
 
 import numpy as np
-import yaml
 from hipersim import Bounds
 from pyfluids import logger
 from pyfluids.builder import (
@@ -65,8 +76,7 @@ sys.modules['__main__'].__spec__ = ModuleSpec('__main__', loader=None)
 
 workspace = script_path.parents[1]
 sys.path.insert(0, str(workspace / 'reference_repos/eddyson/src'))
-if args.turbine == 'wifi':
-    sys.path[:0] = [str(workspace / 'reference_repos/wifi-flex/src'), str(workspace / 'reference_repos/eddyson/src')]
+
 solver = turbulent_solver_cases[args.solver] + ("-stiff" if args.blade == "stiff" else "")
 input_path = args.inputs.resolve()
 settings = yaml.safe_load(input_path.read_text())
@@ -284,6 +294,36 @@ else:
         )
         sim.vf.parameter.set_timestep_out(0)
 
+    elif args.flow_solver == 'openlb':
+        pressure = precursor_config['pressure_forcing']
+        openlb_settings = flow['openlb'].copy()
+        openlb_settings['acceleration'] = (np.array(openlb_settings['acceleration'])
+                                         + [pressure['acceleration_x'], pressure['acceleration_y'], 0.0]).tolist()
+        config = OpenLBConfig(
+            origin=minimum.tolist(),
+            shape=(np.rint((maximum - minimum) / dx_fine).astype(int) + [1, 0, 1]).tolist(),
+            periodic=(False, True, False), dx=dx_fine, dt=coupling.dt_flow_in_s,
+            density=turbine['density_in_kg_m3'], viscosity=flow['viscosity_in_m2_s'],
+            reference_velocity=settings['simulation']['wind_speed_in_m_s'],
+            velocity=(settings['simulation']['wind_speed_in_m_s'], 0.0, 0.0),
+            smearing_width=flow['smearing_width_in_m'], t_end=time_stop, **openlb_settings,
+        )
+        (run_path / 'parameters.json').write_text(config.model_dump_json(indent=2))
+        try:
+            sim = OpenLBFlowSimulation(
+                turbines, openlb_config=config, coupling=coupling,
+                offset=flow_transform.offset, orientation=flow_transform.orientation,
+                wind_direction=settings['simulation']['wind_direction_in_deg'],
+            )
+            sim.inflow = OpenLBPrecursorInflow(sim.openlb, manifest['velocity_netcdf'])
+            sim.inflow(0.0, initialize=True)
+            recorder = OpenLBProbeRecorder(
+                sim.openlb, [probe.model_dump() for probe in probes], dx_fine, minimum, vf_path / 'probes')
+            sim.add_step_handlers(recorder)
+        except BaseException:
+            turbines.close()
+            raise
+
     else:
         initial = {key: value for key, value in precursor_config['initial_condition'].items() if key != 'type'}
         wall = precursor_config['boundary_conditions'][0]
@@ -350,7 +390,7 @@ finally:
     finally:
         if not args.standalone:
             diagnostics.close()
-    if not args.standalone and args.flow_solver == 'walberla':
+    if not args.standalone and args.flow_solver in ('walberla', 'openlb'):
         recorder.close()
 
 #%% Verify native HAWC2 output and retain a compact completion record

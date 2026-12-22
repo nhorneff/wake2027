@@ -33,8 +33,12 @@ if args.blade not in case_blades["sheared_laminar"][args.solver]:
     parser.error(args.solver + " supports --blade=" + ", ".join(case_blades["sheared_laminar"][args.solver]) + " for this case")
 vars(args).update(solver_options[args.solver])
 args.blade_flexibility = blade_options[args.blade]
+import yaml
+
 if args.turbine == "wifi":
-    sys.path.insert(0, str(workspace / "reference_repos/wifi-flex/src"))
+    wifi_inputs = yaml.safe_load(args.inputs.resolve().read_text())
+    wifi_source = (args.inputs.resolve().parent / wifi_inputs["paths"]["wifi_source"]).resolve()
+    sys.path.insert(0, str(wifi_source / "src"))
 
 
 if args.flow_solver == "openlb":
@@ -47,7 +51,6 @@ if args.flow_solver == "walberla":
 
 import cupy as cp
 import numpy as np
-import yaml
 from h2lib import H2Lib
 from pyfluids import logger
 from pyfluids.builder import (
@@ -70,7 +73,6 @@ from eddyson.performance.cpu import cpu_energy_meter
 from eddyson.performance.gpu import gpu_energy_meter
 from eddyson.performance.metrics import compute_metrics
 from eddyson.performance.timer import timer
-from helpers import RunStorage
 
 
 #%% Terminal selection and shared inputs

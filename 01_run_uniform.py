@@ -32,6 +32,14 @@ if args.blade not in case_blades["uniform"][args.solver]:
 vars(args).update(solver_options[args.solver])
 args.blade_flexibility = blade_options[args.blade]
 
+import yaml
+
+if args.turbine == "wifi":
+    wifi_inputs = yaml.safe_load(args.inputs.resolve().read_text())
+    wifi_source = (args.inputs.resolve().parent / wifi_inputs["paths"]["wifi_source"]).resolve()
+    sys.path.insert(0, str(wifi_source / "src"))
+
+
 if args.flow_solver == "openlb":
     from pyopenlb import SimulationConfig as OpenLBConfig
     from dynamiks.openlb import OpenLBFlowSimulation
@@ -44,12 +52,9 @@ if args.flow_solver == "kynema":
     from kynema_sgf import SimulationConfig as KynemaConfig, GridRefinement as KynemaRefinement
     from dynamiks.kynema import Kynema_MPI_FlowSimulation
 
-if args.turbine == "wifi" and args.blade_flexibility == "flexible":
-    sys.path.insert(0, str(script_path.parents[1] / "reference_repos/wifi-flex/src"))
 
 import cupy as cp
 import numpy as np
-import yaml
 from h2lib import H2Lib
 from pyfluids import logger
 from pyfluids.builder import (
@@ -60,6 +65,9 @@ from wetb.hawc2.mainbody import HAWC2BladeSpan
 from wetb.hawc2.htc_file import HTCFile
 from wetb.hawc2.htc_extensions import HAWC2ModelLayout, HAWC2TurbineModel
 from wiFI.aeroelastics import StiffRotor
+if args.turbine == "wifi":
+    from wiFI.aerodynamics import AerodynamicLoads, VortexBasedSmearingCorrection
+    from wiFI.aerodynamics.decambering_correction import DecamberingParameters
 from wiFI.controller.base_controller import ConstantController
 from wiFI.logger import Logger, LoggerConfig, LogVariable
 from wiFI.turbine import create_turbine_from_windio
@@ -84,7 +92,7 @@ from eddyson.performance.cpu import cpu_energy_meter
 from eddyson.performance.gpu import gpu_energy_meter
 from eddyson.performance.metrics import compute_metrics
 from eddyson.performance.timer import timer
-from helpers import RunStorage
+from helpers import CouplingDiagnostics, RunStorage, setup_wifi_flex
 
 
 #%% Terminal selection and shared inputs
@@ -236,8 +244,6 @@ with clock.time("initialization"):
         if args.standalone:
             native_model += " standalone BEM"
     elif args.turbine == "wifi" and args.blade_flexibility == "flexible":
-        from helpers import setup_wifi_flex
-
         epsilon = flow["smearing_width_per_dx_fine"] * flow["reference_diameter_in_m"] / flow["nodes_per_diameter"]
         turbines, diameter, local_rotor, local_sections = setup_wifi_flex(
             paths, turbine, operation, coupling, coupled_path, epsilon)
@@ -260,8 +266,16 @@ with clock.time("initialization"):
             initial_yaws=np.deg2rad([turbine["yaw_in_deg"]]),
         )
         geometry.pitches[:] = operation["pitch"]
-        force = StiffRotor(model, density=turbine["density_in_kg_m3"],
-                           apply_decambering_correction=turbine["wifi"]["apply_decambering_correction"])
+        decambering = (DecamberingParameters()
+                      if turbine["wifi"]["apply_decambering_correction"] else None)
+        if turbine["wifi"]["smearing_correction"] == "vortex":
+            loads = VortexBasedSmearingCorrection(
+                model, density=turbine["density_in_kg_m3"],
+                smearing_width=epsilon, decambering=decambering)
+        else:
+            loads = AerodynamicLoads(model, density=turbine["density_in_kg_m3"],
+                                     decambering=decambering)
+        force = StiffRotor(model)
         controller = ConstantController(model, regions=[], initial_pitches=operation["pitch"])
         wifi_logger = Logger(LoggerConfig(
             "coupled", coupled_path,
@@ -269,7 +283,7 @@ with clock.time("initialization"):
             period_instantaneous=coupling.dt_turbine_in_s,
         ))
         turbines = WiFIWindTurbines(
-            model, force_provider=force, geometry_provider=geometry,
+            model, load_provider=loads, force_provider=force, geometry_provider=geometry,
             torque_and_pitch_provider=controller, logger=wifi_logger, coupling=coupling,
             orientation=np.asarray(turbine["wifi_orientation"]),
         )
@@ -278,7 +292,8 @@ with clock.time("initialization"):
         wifi_logger.add_log(LogVariable("pitch", "deg", geometry.get_pitches))
         # Compile force kernels and create log buffers without advancing the clock.
         turbines.simulation.calculate_new_velocities(0.0, coupling.dt_turbine_in_s)
-        turbines.simulation.calculate_new_forces(0.0, coupling.dt_turbine_in_s)
+        turbines.simulation.calculate_new_aerodynamic_loads(0.0, coupling.dt_turbine_in_s)
+        turbines.simulation.calculate_new_forces(0.0, 0.0)
         wifi_logger.log(-coupling.dt_turbine_in_s)
         local_rotor = turbines.rotor_positions_east_north
         coordinates = geometry.get_blade_coordinates(on_gpu=True)
@@ -375,10 +390,11 @@ else:
     elif args.flow_solver == "openlb":
         config = OpenLBConfig(
             origin=minimum.tolist(),
-            shape=(np.rint((maximum - minimum) / dx_fine).astype(int)
+            shape=(np.rint((maximum - minimum) / dx_coarse).astype(int)
                    + np.logical_not([flow["periodic_x"], flow["periodic_y"], flow["periodic_z"]])).tolist(),
             periodic=[flow["periodic_x"], flow["periodic_y"], flow["periodic_z"]],
-            dx=dx_fine, dt=coupling.dt_flow_in_s, density=turbine["density_in_kg_m3"],
+            dx=dx_coarse, dt=coupling.dt_flow_in_s, density=turbine["density_in_kg_m3"],
+            grid_refinements=[region.model_dump() for region in refinement_regions],
             viscosity=flow["viscosity_in_m2_s"], reference_velocity=operation["wind_speed"],
             velocity=(operation["wind_speed"], 0.0, 0.0), smearing_width=epsilon, t_end=time_stop,
             **flow["openlb"],
@@ -455,8 +471,6 @@ else:
 
 #%% Record the exchanged velocities and fluid reactions
 if not args.standalone:
-    from helpers import CouplingDiagnostics
-
     diagnostics = CouplingDiagnostics(
         run_path / "coupling_diagnostics.npz",
         native_force_integral=sim.kynema.integrated_force if args.flow_solver == "kynema" else None,
