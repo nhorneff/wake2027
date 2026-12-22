@@ -11,7 +11,7 @@ wind_speed_in_m_s: 11.0
 snapshot_time_in_s: 200.0
 relative_tolerance: 0.01
 spline_degree: 3
-analysis_functions: 24
+analysis_functions: 40
 integration_order: 6
 aerodynamic_sections: 64
 velocity_sampling_chord_fraction: 0.75
@@ -22,20 +22,45 @@ load_steps: [0.25, 0.5, 0.75, 1.0]
 maximum_coordinate_increment: 0.05
 jacobian_step: 1.0e-6
 
+# Source: mylibrary/coupling/verification/sa2026lbmaeroelasticmodel.pdf.
 # Paper (5) -> (6)/(8): retain axial/bending and cross-bending coupling and
 # cubic/quartic slope terms. The finite-rotation extension also retains shear,
 # prebend, material twist, full 6x6 sectional stiffness, deformed centrifugal
-# forces/moments and CG offsets. Legendre Ritz fields replace the four-field
-# straight-beam basis; no high-frequency static flexibility is discarded.
-# Enrich the torsional Ritz field with integrated compliance functions to
-# resolve the sharp drop of GJ near the tip without a large global basis.
+# forces/moments and CG offsets. Six cubic B-spline Ritz fields replace the
+# four straight-beam fields. Newton equilibrium uses every Ritz coordinate;
+# static flexibility is not lost by retaining only a few dynamic modes.
+# Reference shear is R0.T*r0_s, rather than automatically [0,0,1]. Material
+# frames follow the windIO pitching axis; positions follow native C1/2.
+# Aerodynamic chord frames follow the native C1/2 curve independently of the
+# material-frame map. Elastic rotation output is the spatial rotation vector
+# log(R_deformed*R_reference.T), expressed in pitching blade-root axes.
+# FPM stiffness is rotated out of principal axes and transferred from the
+# elastic centre to C1/2. This preserves the sectional stiffness Schur complement.
+# The MR86 baseline uses its original windIO input and original 12 functions
+# per field, diagonal stiffness, straight reference and centrifugal prestress.
+# Its steady solution K^-1*F includes the complete static residual flexibility.
 # The frozen VF node velocities are absolute fluid velocities, before the
 # source run's vortex smearing correction. Transform them once into each
 # rotating blade frame, interpolate in native arc length, then hold fixed.
-# Both models use the same windIO polars and steady vortex correction, without
-# BEM induction or a second tip-loss factor. The MR86 baseline retains its
-# original straight geometry, diagonal section stiffness, 12 functions/field,
-# centrifugal-only prestress and full dry static residual flexibility.
+# Both models use native AE/PC input polars, resampled to HAWC2's one-degree
+# polar grid. Keep the recorded HAWC2 smearing correction fixed as requested;
+# the blade-1 correction is used for all three blades in this uniform case.
+# No BEM induction, extra tip loss or recomputed wiFI correction is applied.
+# Blade motion is evaluated at 3/4 chord; loads act at 1/4 chord. Reference
+# outputs are never used as force inputs or to fit model coefficients.
 # The five targets are signed elastic tip flap/edge translations, signed tip
 # torsion in degrees, mechanical rotor power and rotor thrust. Relative errors
-# use abs(predicted-reference)/abs(reference). No fitting to reference outputs.
+# use abs(predicted-reference)/abs(reference). VF-H2 at 200 s is the primary
+# reference; the IEA report is retained as a secondary comparison. The five
+# 1% limits and aggregate improvement over MR86 gate success. Spanwise normal
+# and tangential load errors are also reported as weighted relative L2 norms.
+# --capture refreshes the small fixture; ordinary runs do not depend on raw data.
+# The numerical benchmark tests steady response, not the derived transient EOM.
+# Internal strain and its first derivatives are compiled directly from
+# modal_solver_improved.py, so changes to that kinematics enter the benchmark.
+# Native dynamic-stall internal states are not replayed; loads use steady PC
+# coefficients. The current candidate is a research iteration, not a validated
+# replacement for wiFI's GPU time integrator.
+# HAWC2 coordinate/section conventions and orientation-vector outputs:
+# https://hawc2.pages.windenergy.dtu.dk/documentation/hawc2-manual/08-structural_input.html
+# https://hawc2.pages.windenergy.dtu.dk/documentation/hawc2-manual/16-output.html
