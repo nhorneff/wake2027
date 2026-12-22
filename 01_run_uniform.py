@@ -26,6 +26,11 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--solver", required=True, choices=case_solvers["uniform"])
 parser.add_argument("--blade", required=True, choices=blade_options)
 parser.add_argument("--inputs", type=Path, default=script_path.with_name("01_inputs_uniform.yaml"))
+parser.add_argument("--raw", help="Override paths.raw; relative to the input YAML")
+parser.add_argument("--dt_coupling_in_s", "--dt-coupling-in-s", type=float)
+parser.add_argument("--n_flow_steps_per_coupling", "--n-flow-steps-per-coupling", type=int)
+parser.add_argument("--n_turbine_steps_per_coupling", "--n-turbine-steps-per-coupling", type=int)
+parser.add_argument("--time_stop_in_s", "--time-stop-in-s", type=float)
 args = parser.parse_args()
 if args.blade not in case_blades["uniform"][args.solver]:
     parser.error(args.solver + " supports --blade=" + ", ".join(case_blades["uniform"][args.solver]) + " for this case")
@@ -92,12 +97,13 @@ from eddyson.performance.cpu import cpu_energy_meter
 from eddyson.performance.gpu import gpu_energy_meter
 from eddyson.performance.metrics import compute_metrics
 from eddyson.performance.timer import timer
-from helpers import CouplingDiagnostics, RunStorage, setup_wifi_flex
+from helpers import CouplingDiagnostics, RunStorage, apply_terminal_overrides, log_terminal_overrides, setup_wifi_flex
 
 
 #%% Terminal selection and shared inputs
 inputs_file = args.inputs.resolve()
 settings = yaml.safe_load(inputs_file.read_text())
+terminal_overrides = apply_terminal_overrides(settings, args)
 paths = {name: (inputs_file.parent / value).resolve() for name, value in settings["paths"].items()}
 coupling = SerialCouplingParameters(**settings["coupling"])
 flow = settings["flow"]
@@ -119,7 +125,9 @@ storage = RunStorage(paths["raw"] / run_key, script_path, args.flow_solver or "s
 run_path = storage.raw_path
 coupled_path = run_path / "turbine"
 coupled_path.mkdir(parents=True, exist_ok=True)
-shutil.copyfile(inputs_file, run_path / "inputs.yaml")
+shutil.copyfile(inputs_file, run_path / "inputs_source.yaml")
+(run_path / "inputs.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))
+log_terminal_overrides(storage, terminal_overrides)
 shutil.copyfile(script_path, run_path / script_path.name)
 shutil.copyfile(script_path.with_name("settings.py"), run_path / "settings.py")
 shutil.copyfile(paths["reference"], run_path / "reference.yaml")
