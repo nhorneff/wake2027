@@ -1,0 +1,30 @@
+paths:
+  turbine: ../../../reference_repos/IEA-22-280-RWT/windIO/IEA-22-280-RWT.yaml
+  reference: ../../../reference_repos/IEA-22-280-RWT/outputs/01_steady_states/HAWC2/iea-22-280-rwt-steady-states-hawc2.yaml
+  vf_h2: ../../raw/uniform/hawc2_flexible
+  snapshot: frozen_vf_h2_200s.npz
+  results: modal_solver_improved_results.json
+wind_speed_in_m_s: 11.0
+snapshot_time_in_s: 200.0
+relative_tolerance: 0.01
+analysis_functions: 16
+integration_order: 6
+aerodynamic_sections: 64
+equilibrium_tolerance: 1.0e-8
+maximum_iterations: 60
+
+# Paper (5) -> (6)/(8): retain axial/bending and cross-bending coupling and
+# cubic/quartic slope terms. The finite-rotation extension also retains shear,
+# prebend, material twist, full 6x6 sectional stiffness, deformed centrifugal
+# forces/moments and CG offsets. Legendre Ritz fields replace the four-field
+# straight-beam basis; no high-frequency static flexibility is discarded.
+# The frozen VF node velocities are absolute fluid velocities, before the
+# source run's vortex smearing correction. Transform them once into each
+# rotating blade frame, interpolate in native arc length, then hold fixed.
+# Both models use the same windIO polars and steady vortex correction, without
+# BEM induction or a second tip-loss factor. The MR86 baseline retains its
+# original straight geometry, diagonal section stiffness, 12 functions/field,
+# centrifugal-only prestress and full dry static residual flexibility.
+# The five targets are signed elastic tip flap/edge translations, signed tip
+# torsion in degrees, mechanical rotor power and rotor thrust. Relative errors
+# use abs(predicted-reference)/abs(reference). No fitting to reference outputs.
