@@ -2,13 +2,17 @@
 
 # Solver names and comparison order are shared by runs and plots.
 solver_abbreviations = {"hawc2": "H2", "openfast": "OF", "wifi": "wiFI",
-                        "virtualfluids": "VF", "walberla": "wLB", "kynema": "Kyn", "ellipsys": "EL3D"}
+                        "virtualfluids": "VF", "walberla": "wLB", "kynema": "Kyn", "openlb": "OLB", "ellipsys": "EL3D"}
 solver_pairs = {"hawc2_standalone": ("hawc2",),
+                "openfast_standalone": ("openfast",),
                 "hawc2": ("virtualfluids", "hawc2"),
                 "openfast": ("virtualfluids", "openfast"),
                 "wifi": ("virtualfluids", "wifi"),
                 "walberla_hawc2": ("walberla", "hawc2"),
-                "kynema_hawc2": ("kynema", "hawc2")}
+                "kynema_hawc2": ("kynema", "hawc2"),
+                "openlb_hawc2": ("openlb", "hawc2"),
+                "openlb_openfast": ("openlb", "openfast"),
+                "openlb_wifi": ("openlb", "wifi")}
 model_order = tuple(model + "_" + flexibility for model in solver_pairs
                     for flexibility in ("stiff", "flexible"))
 comparison_order = tuple("-".join(solver_abbreviations[solver] for solver in pair)
@@ -32,9 +36,10 @@ case_blades = {case: {name: tuple(blade_options) if case == "uniform" or options
 
 # Preserve existing turbulent result identifiers for post-processing.
 turbulent_case_names = {"hawc2_standalone": "hawc2", "hawc2": "vf-h2", "openfast": "vf-of",
-                        "wifi": "vf-wifi-flex", "walberla_hawc2": "wb-h2", "kynema_hawc2": "kyn-h2"}
+                        "wifi": "vf-wifi-flex", "walberla_hawc2": "wb-h2", "kynema_hawc2": "kyn-h2",
+                        "openlb_hawc2": "olb-h2", "openlb_openfast": "olb-of", "openlb_wifi": "olb-wifi-flex"}
 turbulent_solver_cases = {"-".join(solver_abbreviations[solver] for solver in pair): turbulent_case_names[model]
-                          for model, pair in solver_pairs.items()}
+                          for model, pair in solver_pairs.items() if model in turbulent_case_names}
 turbulent_models = {case: model + "_flexible" for model, case in turbulent_case_names.items()}
 turbulent_models.update({case + "-stiff": model + "_stiff"
                          for model, case in turbulent_case_names.items()})
