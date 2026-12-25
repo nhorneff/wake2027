@@ -1,0 +1,245 @@
+hub_height_in_m: &hub_height 170.0
+simulation:
+  t_end: &end 30000.0
+  lbm_params:
+    dx: 10.0
+    # Match the VF successor's coarse step (fine AL grid: 0.02 s).
+    dt: 0.04
+    reference_velocity: &reference_velocity 11.0
+    density: 1.0
+    viscosity: 1.56e-5
+    quadric_limiter_p: 0.1
+    quadric_limiter_d: 0.1
+    quadric_limiter_m: 0.1
+    time_step_level: 0
+  domain:
+    min_x: 0.0
+    max_x: &horizontal_extent 4500.0
+    min_y: 0.0
+    max_y: *horizontal_extent
+    min_z: 0.0
+    max_z: &height 1000.0
+    periodic_x: true
+    periodic_y: true
+    periodic_z: false
+    periodic_shift_x_y: 1100
+  initial_condition:
+    type: perturbed_log_law
+    u_star: 0.41115852972144734
+    z0: &roughness 0.0045
+    boundary_layer_height: *height
+    von_karman_constant: 0.4
+  boundary_conditions:
+    - type: stress
+      side: MZ
+      normal_x: 0.0
+      normal_y: 0.0
+      normal_z: 1.0
+      sampling_offset: 2
+      von_karman_constant: 0.41
+      z0: *roughness
+    - type: slip
+      side: PZ
+      normal_x: 0.0
+      normal_y: 0.0
+      normal_z: -1.0
+  # One refinement level: dx=5 m, dt=0.02 s, up to 600 m above ground.
+  # VF adds its interpolation overlap around this requested region.
+  grid_refinements:
+    - level: 1
+      min_x: 0.0
+      max_x: *horizontal_extent
+      min_y: 0.0
+      max_y: *horizontal_extent
+      min_z: 0.0
+      max_z: 600.0
+  wind_farm: null
+  coriolis: null
+  forest: null
+  pressure_forcing:
+    type: fixed
+    # a_x = u_star**2 / height; retain u_star with the taller domain.
+    acceleration_x: 0.0001690513365627023
+    acceleration_y: 0.0
+  sgs_params:
+    sgs_model: AMD
+    sgs_constant: 0.333333
+  bc_variants:
+    stress: StressBounceBackCompressible
+    slip: SlipCompressible
+  output:
+    prefix: iea22mw_rated_precursor
+    output_path: raw/precursor_h1000_ref600_l5200
+    # Multilevel populations dominate storage; fine-level sampling is 0.2 s.
+    # Include the refined velocity archive and saved x-z planes in this budget.
+    max_disk_usage_gib: 256.0
+    min_free_disk_gib: 5.0
+    storage_check_interval: 1.0
+    probes:
+      - type: planar_average
+        name: &profile_probe planes/vertical_mean
+        averaging_start: &diagnostic_start 0.0
+        temporal_averaging_start: &averaging_start 26400.0
+        sample_interval: &profile_interval 1.0
+        output_start: *diagnostic_start
+        output_interval: *profile_interval
+        compute_time_averages: true
+        sample_subgrid_scale_fluxes: true
+        output_formats: [netcdf]
+      - type: box
+        name: &hub_probe planes/hub_timeseries
+        box_definition:
+          origin_x: 1560.0
+          origin_y: &center_y 2250.0
+          origin_z: *hub_height
+          length_x: 5.0
+          length_y: 5.0
+          length_z: 5.0
+        statistics: [instant]
+        output_timeseries: true
+        sample_every_timestep: true
+        averaging_start: *diagnostic_start
+        sample_interval: 1.0
+        output_start: *diagnostic_start
+        output_interval: 100.0
+        output_formats: [netcdf]
+      # Surrounding cell centers permit interpolation to (2250, 2250, 170) m.
+      # Retain the old hub probe for comparison with existing runs.
+      - type: box
+        name: planes/center_timeseries
+        box_definition:
+          origin_x: 2240.0
+          origin_y: 2240.0
+          origin_z: 160.0
+          length_x: 20.0
+          length_y: 20.0
+          length_z: 20.0
+        statistics: [instant]
+        output_timeseries: true
+        sample_every_timestep: true
+        averaging_start: *diagnostic_start
+        sample_interval: 1.0
+        output_start: *diagnostic_start
+        output_interval: 100.0
+        output_formats: [netcdf]
+      - type: plane
+        name: &monitor_probe planes/monitor_y_plane
+        orientation: xz
+        position: 2245.0
+        grid_level: 1
+        statistics: [instant]
+        # Save both native grid levels as well as the live monitor snapshot.
+        output_formats: [memory, netcdf]
+        averaging_start: 0.0
+        sample_interval: &monitor_interval 100.0
+        output_start: *monitor_interval
+        output_interval: *monitor_interval
+      # Local VF replay: nine incoming populations, float64 in native VTI.
+      # Native writer records every level: 0.4 s coarse, 0.2 s refined.
+      - type: precursor_writer
+        name: &population_writer precursor
+        output_directory: precursor
+        output_name: precursor
+        position_x: 3000.0
+        y_min: 0.0
+        y_max: *horizontal_extent
+        z_min: 0.0
+        z_max: *height
+        t_start: &replay_start 26400.0
+        n_timesteps: 10
+        output_variable: Distributions
+        max_timesteps_per_file: 600
+      # Emily: stream u,v,w once into a compressed float32 archive.
+      # The memory probe keeps only its latest plane; no velocity VTI copies.
+      - type: plane
+        name: &velocity_writer planes/precursor_velocity
+        orientation: yz
+        # First fine-grid node >=3000, matching the level-1 population plane.
+        position: 3002.5
+        grid_level: 1
+        statistics: [instant]
+        output_timeseries: false
+        sample_every_timestep: false
+        averaging_start: *replay_start
+        sample_interval: &replay_interval 0.2
+        output_start: *replay_start
+        output_interval: *replay_interval
+        output_formats: [memory]
+monitor:
+  probe_name: *monitor_probe
+  y_in_m: *center_y
+  velocity_limits_in_m_s: [0.0, 17.0]
+  velocity_levels: 55
+  png_dpi: 180
+post:
+  reference_json: ../dynamiks/docs/notebooks/fast_actuator_line/data/precursor/precursor_reference.json
+  profile_probe: *profile_probe
+  hub_probe: *hub_probe
+  velocity_selection:
+    quantity: velocity
+    statistic: spatioTemporalMean
+    time: latest
+  profile_selection:
+    axis: z
+    at: {}
+  reference_height_in_m: *hub_height
+  reference_velocity_in_m_s: *reference_velocity
+  rotor_tip_heights_in_m: [28.0, 312.0]
+  spectrum_segment_samples: 8192
+  spectrum_overlap_fraction: 0.5
+  spectrum_window: hann
+  spectrum_detrend: constant
+  inertial_guide_k_in_rad_m: [0.01, 0.1]
+  inertial_guide_energy_at_start: 60.0
+export:
+  # Export grid spacing is level 1 (5 m); combine native levels 0 and 1.
+  level: 1
+  duration_in_s: 3600.0
+  velocity_writer: *velocity_writer
+  population_writer: *population_writer
+  storage_format: compact_netcdf
+  netcdf_dtype: float32
+  netcdf_compression_level: 3
+  directory: exchange
+  successor_inputs: raw/precursor.yaml
+
+# Native simulation, monitor, post and export fields match the verified
+# 04_RunPrecursor.ipynb / inputs_precursor.yaml contract (PrecursorInputs).
+# Retain Bastin et al. (2026), doi:10.1088/1742-6596/3224/3/032052,
+# fixed-pressure forcing, wall model, shifted periodicity, AMD,
+# nearest-node hub spectrum. Retain populations locally and share velocities.
+# Hub height and rated speed: docs/iea-22-280-rwt-report.pdf, Table 1.
+# Calibrate only u_star and a_x using the user's verified notebook result:
+# dynamiks/docs/notebooks/fast_actuator_line/temp/output/precursor/
+# 20261214_134039_059719/post/bastin2026_precursor/precursor_comparison.json.
+# That run used u_star=0.449 m/s and measured planar U(170 m)=12.01239824295044 m/s.
+# Velocity scale s=11/U(170)=0.9157205561724885; u_star_new=s*0.449,
+# a_x_new=u_star_new**2/1000 for this 1000 m domain.
+# The earlier 800 m calibration is only an initial estimate after refinement.
+# The gradient stays fixed throughout the run,
+# as in the paper. This targets 11 m/s; assess the achieved final mean/offset
+# in precursor_summary.json after the run. No published reference curves are fitted.
+# Active run: 30000 s, diagnostics from startup, final mean and replay over
+# 26400–30000 s. Full vertical_mean and local histories retain spin-up.
+# Startup history does not itself establish convergence.
+# Explicit dt=0.04 s gives Ma=0.07621 and exact output/window timing.
+# Fine grid: dx=5 m and dt=0.02 s below the requested 600 m refinement top;
+# the coarse grid has dx=10 m and dt=0.04 s above it (plus native overlap).
+# Portable inlet sampling interval 0.2 s: U*dt/dx = 0.68 at U=17 m/s, dx=5 m.
+# Native population sampling remains 10 local steps (fine interval: 0.2 s).
+# EL3D-AL grid.X3D first streamwise cell is 61.7161 m (sampling C=0.0551).
+# This is an inflow sampling check; the successor still advances at 0.02 s.
+# The portable velocity archive combines both native levels over the full height.
+# It uses a regular 5 m export grid, preferring level 1 wherever available.
+# Both levels are interpolated onto the same x-plane; upper level-0 data
+# are interpolated in y/z to the regular export grid as well.
+# y wraps periodically and z uses nearest values at the wall/lid half-cell edges.
+# Interpolation does not add resolved turbulence to the 10 m upper layer.
+# Native population files retain each level's original grid and cadence.
+# At 900 x 200 nodes and 18001 frames, float32 velocities are ~38.9 GB
+# before lossless compression. Native distributions at both levels and
+# 100 s x-z snapshots require a larger budget than the old uniform grid.
+# No duplicate velocity VTI or fparser files are generated.
+# compact_netcdf stores exchange/ below the native raw run directory so the
+# native output storage monitor accounts for both the archive and diagnostics.
+# Post retains the notebook's typed fields; plots show this IEA 22 MW case only.

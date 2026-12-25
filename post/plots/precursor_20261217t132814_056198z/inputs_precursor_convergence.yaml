@@ -1,0 +1,25 @@
+# Include startup in monitoring, but assess drift and sampling in the late interval.
+# This interval is a candidate for stationarity, not an assertion of stationarity.
+window_duration_in_s: 2000.0
+late_analysis_start_in_s: 24000.0
+reference_window_durations_in_s: [1000.0, 2000.0, 3000.0, 4000.0, 5000.0]
+autocorrelation_max_lag_in_s: 500.0
+# Quantity-specific trial tolerances: U and V / Uref, absolute Iu (0.003 =
+# 0.3 percentage points), and resolved uw / forcing-derived u_star**2.
+# Require sustained agreement AND no meaningful drift; these are not certification.
+change_tolerances:
+  mean_u: 0.01
+  intensity_u: 0.003
+  stress_uw: 0.03
+  mean_v: 0.005
+drift_tolerances:
+  mean_u_per_1000_s_over_reference_velocity: 0.001
+  bulk_acceleration_over_forcing: 0.02
+point_probe_names: [planes/center_timeseries, planes/hub_timeseries]
+point_statistics_window_in_s: 1000.0
+point_plot_interval_in_s: 5.0
+# Welch bins and averaging are fixed for every point-spectrum window.
+spectrum_segment_samples: 8192
+spectrum_overlap_fraction: 0.5
+spectrum_window: hann
+spectrum_detrend: constant

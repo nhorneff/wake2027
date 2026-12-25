@@ -1,0 +1,177 @@
+paths:
+  wifi_source: ../reference_repos/wifi-kernel-debug
+  wifi_ritz6_source: ../reference_repos/wifi-ritz6
+  wifi_model: ../reference_repos/IEA-22-280-RWT/windIO/IEA-22-280-RWT.yaml
+  hawc2_model: ../reference_repos/IEA-22-280-RWT/HAWC2/IEA-22-280-RWT-Monopile
+  precursor_manifest: raw/precursor.yaml
+  raw: raw/sheared_turbulent
+simulation:
+  time_stop_in_s: 3600.0
+  verification_time_in_s: 50.0
+  wind_speed_in_m_s: 11.0
+  wind_direction_in_deg: 270.0
+  del_start_in_s: 200.0
+operation:
+  source: docs/iea-22-280-rwt-report.pdf, Table 7, 11 m/s
+  omega_rpm: 6.77094
+  pitch_in_deg: 2.42859
+coupling:
+  dt_coupling_in_s: 0.02
+  n_flow_steps_per_coupling: 1
+  n_turbine_steps_per_coupling: 2
+inflow:
+  windfield_update_interval_in_s: 1.0
+flow:
+  openlb:
+    backend: gpu
+    collision_model: HRRBGK
+    # Single precision reduces GPU storage; domain, spacing and clock stay unchanged.
+    precision: float32
+    acceleration: [0.0, 0.0, 0.0]
+    smagorinsky_constant: 0.17
+    hrr_hybrid: 0.99  # HRRBGK: 99% population stress, 1% finite-difference stress.
+    slip_bottom: false
+    slip_top: true
+  reference_diameter_in_m: 284.0
+  dx_coarse_in_m: 10.0
+  walberla_cells_per_block: [50, 64, 20]
+  walberla_gpu_index: 0
+  rotor_center_in_m: [560.0, 2560.0, 170.0]
+  domain_bounds_in_m: [[0.0, 0.0, 0.0], [3000.0, 5120.0, 800.0]]
+  refinement_extents_in_D: [[[-1.0, -1.25, -0.55], [7.0, 1.25, 1.0]]]
+  smearing_width_in_m: 8.927092764082018
+  viscosity_in_m2_s: 1.56e-5
+  quadric_limiter: 0.1
+  probe_interval_in_s: 0.04
+turbine:
+  blade_flexibility: flexible
+  hawc2_solver_type: 3
+  density_in_kg_m3: 1.225
+  aerodynamic_sections_per_blade: 64
+  tilt_in_deg: 6.0
+  yaw_in_deg: 0.0
+  cone_in_deg: 4.0
+  gravity_in_m_s2: 9.81
+  origin_in_m: [0.0, 0.0, 0.0]
+  h2_orientation: [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]]
+  wifi_orientation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+  blade_bodies: [blade1, blade2, blade3]
+  wifi:
+    fixed_bending_frame: true
+    smearing_correction: vortex
+    hub_points: 0
+    tower_points: 0
+    initial_azimuth_in_deg: 0.0
+    apply_decambering_correction: false
+    flex_rotor:
+      maximum_structural_timestep: 0.001
+      non_circulatory_terms: true
+      include_torsion: true
+      include_bending_coupling: true
+      include_geometric_torsion: false
+    ritz6:
+      # Select with --wifi-structure ritz6. Damping coefficient is in 1/s.
+      # Full sectional stiffness and inertia, with prescribed aerodynamic line loads per exchange.
+      analysis_functions: 40
+      quadrature_order: 6
+      maximum_structural_timestep: 0.01
+      non_circulatory_terms: true
+      equilibrium_tolerance: 1.0e-10
+      maximum_iterations: 32
+      mass_proportional_damping: 0.05
+      high_frequency_spectral_radius: 0.6
+  hawc2:
+    master_htc: htc/iea_22mw_rwt_steps.htc
+    initial_condition: 1
+    aerodynamics:
+      dynstall_method: 2
+      induction_method: 2
+      tiploss_method: 0
+      unsteady: {only_potential_model: 0, disable_att_flow_mem_effect: 0, update: 1}
+      near_wake: {nw_sweep: 1, nw_curved_bound: 1, only_axial_nw: 0, fast_nwm: 1, only_one_nw_function: 1}
+standalone:
+  tiploss_method: 1
+  n_particles: 10
+  particle_spacing_in_D: 0.2
+
+post:
+  case_order: [hawc2, vf-h2, vf-wifi-flex, wb-h2]
+  wake_cases: [vf-h2, vf-wifi-flex, wb-h2]
+  fatigue:
+    time_start_in_s: 200.0
+    time_stop_in_s: 500.0
+    block_duration_in_s: 60.0
+    wohler_exponent: 10.0
+    reference_frequency_in_hz: 1.0
+    rainflow_bins: 100
+    components: {Mx: Flapwise, My: Edgewise, Mz: Torsional}
+    std_ddof: 1
+    source: https://wes.copernicus.org/articles/9/25/2024/
+  wake:
+    downstream_positions_in_D: [2.0, 4.0, 6.0]
+    lateral_range_in_D: [-1.0, 1.0]
+    time_start_in_s: 250.0
+    time_stop_in_s: 500.0
+    verification_start_in_s: 40.0
+    sample_interval_in_s: 0.2
+    std_ddof: 0
+    velocity_normalization_in_m_s: 11.0
+    normalized_velocity_limits: [0.0, 1.6]
+  maps:
+    cross_section_z_range_in_m: [20.0, 440.0]
+    longitudinal_x_range_in_m: [300.0, 2500.0]
+    velocity_limits_in_m_s: [0.0, 18.0]
+    colorbar_ticks_in_m_s: [0.0, 6.0, 12.0, 18.0]
+  png_dpi: 600
+
+debug:
+  coupling_sample_interval_in_s: 1.0
+
+# Match HAWC2 init_AL: vortex-based missing-induction correction with the same
+# actuator smearing width. This differs from the paper's uncorrected setup.
+# WiFi uses paths.wifi_source (debug/turbine-kernels), retaining K45. FlexRotor uses
+# eight retained modes, residual flexibility and the native modal damping.
+# Bending curvature is assembled in fixed pitching axes; material twist rotates
+# stiffness, inertial offsets and load/motion maps consistently at each station.
+# Structural formulation: mylibrary/coupling/verification/sa2026lbmaeroelasticmodel.pdf,
+# sections 2.2.7-2.3.3. Follow MR 86 for the implemented basis functions.
+# Retain MR 86's undeformed actuator coordinates; elastic velocity and twist
+# enter the aerodynamic loads. Convert native fluid reactions to turbine loads.
+# Use zero gravity from turbine.gravity_in_m_s2, including in the modal model.
+# Case 3: solver 3, flexible blades and rigid support/drivetrain bodies.
+# Report Table 7, 11 m/s row: prescribed 6.77094 rpm, pitch 2.42859 deg.
+# Retain the uniform/sheared comparison's zero gravity and reference geometry
+# (6 deg tilt, 4 deg cone).
+# Native BEM includes induction/tip loss; VF supplies AL induction (no BEM).
+# Both consume the unscaled total velocities in the precursor notebook's
+# selected DYNAMIKS VirtualFluidsTurbulenceField. No extra mean wind is added.
+# Compact-velocity manifests supply native populations for local VF replay
+# (PrecursorDistributions). The 30000 s precursor uses dx=10 m, dt=0.04 s,
+# matching this successor's coarse scaling (fine grid: 5 m, 0.02 s).
+# Existing manifests with velocity VTI directories retain velocity replay.
+# BEM and waLBerla consume velocity_netcdf; Emily receives only that archive.
+# VF initializes with the precursor's perturbed log law. The first 150 s
+# are startup/flow development; use the remaining interval for later DELs.
+# HAWC2 uses the existing FreeWindCoupling plus DWMFlowSimulation with a
+# ghost turbine (wake generation disabled) and no added turbulence.
+# Match the inlet's ENU origin: nominal rotor record time is t-x_rotor/U.
+# The BEM wind buffer repeats the box during startup before that time is
+# nonnegative. At 150 s all buffer samples are within the finite record.
+# Keep the precursor's AMD, fixed pressure gradient and rough-wall model.
+# Root moments are saved every HAWC2 step, in each blade's root body frame:
+# Mx=flapwise, My=edgewise, Mz=torsional [kNm], all three blades, signs intact.
+# Keep all samples for later DEL processing; discard startup (200 s for fatigue)
+# consistently in both cases and choose fatigue exponent/reference cycles then.
+
+# OpenLB (--solver=OLB-H2 or OLB-wiFI; uniform also OLB-OF) uses the selected CPU/CUDA backend with a
+# D3Q19 grid at the finest spacing throughout the domain, without refinement.
+# OpenLB uses its own Smagorinsky coefficient above; QR/AMD coefficients do not apply.
+# Replay the same velocity_netcdf at each native flow step. Initialize with
+# the first inlet plane extended along x. The bottom is a smooth bounce-back
+# wall and the top is full slip; the precursor rough-wall closure is unavailable.
+# The precursor pressure acceleration is applied in addition to the value above.
+
+# Keep the validated K45 model as the production default. The optional
+# include_geometric_torsion response correction reduces torsional error in
+# compare_turbine_kernels.ipynb, but its aerodynamic feedback worsens flapwise
+# agreement there; it is not yet validated for the sheared CFD cases.
