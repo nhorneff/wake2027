@@ -12,3 +12,9 @@ meshes
 
 # Regenerable precursor animation snapshots and metadata.
 /post/snapshots/
+reference
+*.log
+*.opt
+run_all_case_1.dat
+*.sh
+*.npz
