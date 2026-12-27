@@ -25,6 +25,14 @@ solver_legend_footer_labels = {"±1 temporal std": "±1 temporal\nstd",
                                "0.1% tolerance": "0.1%\ntolerance"}
 
 rc_params = parameters(tex=False)
+modal_comparison_styles = {
+    'reference': dict(color='#666666',linestyle='-',label='VF–H2'),
+    'mr86': dict(color='#70A9CF',linestyle='--',label='MR86'),
+    'improved': dict(color='#82B39A',linestyle='-',label='Improved'),
+}
+modal_comparison_margins = dict(left=.43,right=.06,bottom=.34,top=.24)
+modal_comparison_gaps = dict(horizontal=.47,vertical=.58)
+modal_comparison_dpi = 400
 # Coarse-to-fine timestep comparisons; dashed lines remain distinct in grayscale.
 coupling_convergence_colors = {"coarse": "#DDA46F", "medium": "#70A9CF", "fine": "#82B39A"}
 coupling_convergence_linestyles = {"coarse": "--", "medium": "-.", "fine": "-"}
@@ -254,6 +262,7 @@ precursor_velocity_colormap = "viridis"
 
 # Selected paper comparisons: fixed HAWC2 in case 1.1, fixed VF in cases 1.2/2.
 verification_reference_style = dict(color="#9BA6AD", linestyle="-", label="EL3D-H2 (AL)", zorder=1)
+verification_wifi_flexrotor_style = dict(color="#B59ACB", linestyle=":", label="VF-wiFI FlexRotor")
 verification_aerodynamic_height = (settings.text_width - subplot_margins["left"]
                                    - subplot_margins["right"] - 2 * subplot_gaps["horizontal"]) / 3
 verification_structural_height = uniform_profile_height
@@ -286,3 +295,19 @@ numerical_region_colors = ("#82B39A", "#70A9CF", "#DDA46F")
 numerical_panel_height = coupling_power_law_height
 numerical_legend_options = {"loc": "center", "frameon": False, "fontsize": 6,
                             "handlelength": 1.2, "labelspacing": 0.5}
+
+
+# Coupled flexible-blade comparison: native H2 followed by the Ritz variants.
+flexible_blade_comparison_styles = {
+    "h2": dict(color="#666666", linestyle="-", label="VF-H2"),
+    "mr86": dict(color="#70A9CF", linestyle="--", label="VF-MR86"),
+    "k45": dict(color="#DDA46F", linestyle="-.", label="VF-K45"),
+    "ritz6": dict(color="#82B39A", linestyle="-", label="VF-RITZ6"),
+}
+
+# Named worktree variants remain visible in B1 after selecting a new profiling archive.
+profiling_colors.update({"wifi_mr86": flexible_blade_comparison_styles["mr86"]["color"],
+                         "wifi_k45": flexible_blade_comparison_styles["k45"]["color"],
+                         "wifi_ritz6": flexible_blade_comparison_styles["ritz6"]["color"]})
+profiling_labels.update({"wifi_mr86": "MR86", "wifi_k45": "K45", "wifi_ritz6": "RITZ6"})
+profiling_markers.update({"wifi_mr86": "o", "wifi_k45": "D", "wifi_ritz6": "^"})

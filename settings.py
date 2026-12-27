@@ -24,7 +24,7 @@ solver_options = {"-".join(solver_abbreviations[solver] for solver in pair):
                   for pair in solver_pairs.values()}
 case_solvers = {"uniform": tuple(solver_options),
                 "sheared_laminar": tuple(name for name, options in solver_options.items()
-                                         if options["turbine"] != "openfast" and options["flow_solver"] != "kynema"),
+                                         if options["turbine"] != "openfast"),
                 "sheared_turbulent": tuple(name for name, options in solver_options.items()
                                            if options["turbine"] != "openfast" and options["flow_solver"] != "kynema")}
 blade_options = {"stiff": "stiff", "flex": "flexible"}
