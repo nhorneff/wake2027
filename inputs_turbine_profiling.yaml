@@ -1,4 +1,4 @@
-base_inputs: inputs_uniform.yaml
+base_inputs: 01_inputs_uniform.yaml
 raw_path: raw/turbine_profiling
 reference_model: hawc2
 simulation:
@@ -10,7 +10,17 @@ models:
   openfast:
     coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
   wifi:
+    structure: k45
     coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
+  wifi_mr86:
+    structure: mr86
+    coupling: {dt_coupling_in_s: 0.01, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 1}
+  wifi_k45:
+    structure: k45
+    coupling: {dt_coupling_in_s: 0.01, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 1}
+  wifi_ritz6:
+    structure: ritz6
+    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 1}
 performance:
   gpu_index: 0
   sample_interval_in_s: 0.1
@@ -41,3 +51,9 @@ performance:
 # Bar heights show mean costs with +/- one standard deviation, both divided
 # by the reference mean. E2S/T2S points show loop averages per simulated second;
 # sampled energy is integrated over the whole loop, not measured per call.
+
+# Keep or remove entries in models to select providers. Each runs in a fresh
+# Python process so wiFI imports come from its configured worktree in base_inputs.
+# wifi retains the base wifi_source and flex_rotor settings; wifi_mr86, wifi_k45
+# and wifi_ritz6 select their named worktrees. wifi_k45 enables geometric torsion
+# through turbine.wifi.k45_comparison, matching the coupled comparison.
