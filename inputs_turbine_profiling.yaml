@@ -1,3 +1,31 @@
+base_inputs: 01_inputs_uniform.yaml
+raw_path: raw/turbine_profiling
+reference_model: hawc2
+simulation:
+  iterations: 1000
+  warmup_in_s: 1.0
+models:
+  hawc2:
+    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
+  openfast:
+    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
+  wifi:
+    structure: k45
+    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
+  wifi_mr86:
+    structure: mr86
+    coupling: {dt_coupling_in_s: 0.01, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 1}
+  wifi_k45:
+    structure: k45
+    coupling: {dt_coupling_in_s: 0.01, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 1}
+  wifi_ritz6:
+    structure: ritz6
+    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 1}
+performance:
+  gpu_index: 0
+  sample_interval_in_s: 0.1
+  allow_sudo_rapl_read: true
+
 # Profile the flexible actuator-line providers with prescribed uniform inflow.
 # Retain the uniform benchmark's aerodynamics, structure and operating point.
 # The dummy advances only the clock: no LES, force projection, flow interpolation
@@ -14,16 +42,18 @@
 # must be checked separately with timestep refinement and load/deflection errors;
 # neither a common exchange interval nor this short timing run establishes it.
 # Change each model's coupling below for a separate, archived timestep study.
-base_inputs: inputs_uniform.yaml
-raw_path: raw/turbine_profiling
-reference_model: hawc2
-simulation:
-  time_stop_in_s: 50.0
-  warmup_in_s: 1.0
-models:
-  hawc2:
-    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
-  openfast:
-    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
-  wifi:
-    coupling: {dt_coupling_in_s: 0.02, n_flow_steps_per_coupling: 1, n_turbine_steps_per_coupling: 2}
+# E2S uses CPU package energy for HAWC2/OpenFAST and CPU + GPU board energy
+# for wiFI, including idle and other processes, without idle subtraction.
+# T2S and E2S bracket the complete measured step loop after warmup.
+# Measure exactly iterations calls of turbines.step per provider after warmup.
+# Each call advances one coupling interval, including native turbine substeps.
+# Archive all durations and their mean and sample standard deviation (ddof=1).
+# Bar heights show mean costs with +/- one standard deviation, both divided
+# by the reference mean. E2S/T2S points show loop averages per simulated second;
+# sampled energy is integrated over the whole loop, not measured per call.
+
+# Keep or remove entries in models to select providers. Each runs in a fresh
+# Python process so wiFI imports come from its configured worktree in base_inputs.
+# wifi retains the base wifi_source and flex_rotor settings; wifi_mr86, wifi_k45
+# and wifi_ritz6 select their named worktrees. wifi_k45 enables geometric torsion
+# through turbine.wifi.k45_comparison, matching the coupled comparison.

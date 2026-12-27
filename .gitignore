@@ -5,3 +5,16 @@ __pycache__
 *.fp
 *.zip
 kynema_setup_torque2026
+meshes
+# Replaceable solver output, permanent run records and publication archives.
+/archieve/
+/runs/
+
+# Regenerable precursor animation snapshots and metadata.
+/post/snapshots/
+reference
+*.log
+*.opt
+run_all_case_1.dat
+*.sh
+*.npz

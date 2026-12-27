@@ -1,6 +1,7 @@
 #%% Imports
-"""Run: python3 wake2027/02_run_sheared_laminar.py --turbine=hawc2 [--standalone].
-Inputs: inputs_sheared_laminar.yaml; select --flow-solver=walberla for waLBerla-wind.
+"""Run: python3 wake2027/02_run_sheared_laminar.py --solver=VF-H2 --blade=flex.
+Inputs: 02_inputs_sheared_laminar.yaml, or --inputs=/path/to/inputs.yaml.
+Use --help for supported solver and blade names.
 """
 
 import argparse
@@ -11,9 +12,10 @@ from os.path import relpath
 from pathlib import Path
 import shutil
 import subprocess
-import json
 import sys
 from tempfile import TemporaryDirectory
+
+from settings import blade_options, case_blades, case_solvers, solver_options
 
 # H2Lib uses spawn. Treat this cell script like an interactive entry point so
 # workers import their library target without executing the simulation again.
@@ -22,28 +24,51 @@ workspace = script_path.parents[1]
 sys.modules["__main__"].__spec__ = ModuleSpec("__main__", loader=None)
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--turbine", required=True, choices=("hawc2", "wifi"))
-parser.add_argument("--flow-solver", choices=("virtualfluids", "walberla"), default="virtualfluids")
-parser.add_argument("--standalone", action="store_true", help="Run native HAWC2 BEM through DYNAMIKS without VirtualFluids")
-parser.add_argument("--inputs", type=Path, default=script_path.with_name("inputs_sheared_laminar.yaml"))
+parser.add_argument("--solver", required=True, choices=case_solvers["sheared_laminar"])
+parser.add_argument("--blade", required=True, choices=blade_options)
+parser.add_argument("--inputs", type=Path, default=script_path.with_name("02_inputs_sheared_laminar.yaml"))
+parser.add_argument("--wifi-structure", choices=("mr86", "k45", "ritz6"), default="k45")
+parser.add_argument("--raw", help="Override paths.raw; relative to the input YAML")
+parser.add_argument("--dt_coupling_in_s", "--dt-coupling-in-s", type=float)
+parser.add_argument("--n_flow_steps_per_coupling", "--n-flow-steps-per-coupling", type=int)
+parser.add_argument("--n_turbine_steps_per_coupling", "--n-turbine-steps-per-coupling", type=int)
+parser.add_argument("--time_stop_in_s", "--time-stop-in-s", type=float)
 args = parser.parse_args()
-if args.standalone and args.turbine != "hawc2":
-    parser.error("--standalone requires --turbine=hawc2")
-if args.turbine == "wifi":
-    sys.path.insert(0, str(workspace / "reference_repos/wifi-flex/src"))
+if args.blade not in case_blades["sheared_laminar"][args.solver]:
+    parser.error(args.solver + " supports --blade=" + ", ".join(case_blades["sheared_laminar"][args.solver]) + " for this case")
+vars(args).update(solver_options[args.solver])
+args.blade_flexibility = blade_options[args.blade]
+if args.wifi_structure in ("mr86", "ritz6") and (args.turbine != "wifi" or args.blade != "flex"):
+    parser.error(f"--wifi-structure {args.wifi_structure} requires a flexible WiFi case")
+import yaml
 
+if args.turbine == "wifi":
+    wifi_inputs = yaml.safe_load(args.inputs.resolve().read_text())
+    source_key = f"wifi_{args.wifi_structure}_source" if args.wifi_structure in ("mr86", "ritz6") else "wifi_source"
+    wifi_source = (args.inputs.resolve().parent / wifi_inputs["paths"][source_key]).resolve()
+    sys.path.insert(0, str(wifi_source / "src"))
+
+
+if args.flow_solver == "openlb":
+    from pyopenlb import SimulationConfig as OpenLBConfig
+    from dynamiks.openlb import OpenLBFlowSimulation
 
 if args.flow_solver == "walberla":
     from walberla_wind import SimulationConfig as WaLBerlaConfig, GridRefinement as WaLBerlaRefinement, PowerLawProfile
     from dynamiks.walberla import WaLBerla_MPI_FlowSimulation
 
+if args.flow_solver == "kynema":
+    from kynema_sgf import (
+        GridRefinement as KynemaRefinement, PowerLawProfile as KynemaPowerLaw, SimulationConfig as KynemaConfig,
+    )
+    from dynamiks.kynema import Kynema_MPI_FlowSimulation
+
 import cupy as cp
 import numpy as np
-import yaml
 from h2lib import H2Lib
 from pyfluids import logger
 from pyfluids.builder import (
-    DomainSpec, ExternalFarmSpec, GridRefinement, LBMParameters, OutputSpec,
+    DomainSpec, ExternalFarmSpec, LBMParameters, OutputSpec,
     PowerLawIC, PowerLawVelocityBC, PressureBC, SimulationConfig, SlipBC,
 )
 from wetb.hawc2.mainbody import HAWC2BladeSpan, MainBody
@@ -62,43 +87,51 @@ from eddyson.performance.cpu import cpu_energy_meter
 from eddyson.performance.gpu import gpu_energy_meter
 from eddyson.performance.metrics import compute_metrics
 from eddyson.performance.timer import timer
+from helpers import (
+    RunStorage, apply_terminal_overrides, flow_grid, log_terminal_overrides, openlb_refinement_boxes,
+)
+
 
 #%% Terminal selection and shared inputs
 inputs_file = args.inputs.resolve()
 settings = yaml.safe_load(inputs_file.read_text())
+terminal_overrides = apply_terminal_overrides(settings, args)
+settings["turbine"]["blade_flexibility"] = args.blade_flexibility
 paths = {name: (inputs_file.parent / value).resolve() for name, value in settings["paths"].items()}
 coupling = SerialCouplingParameters(**settings["coupling"])
 flow = settings["flow"]
+uses_gpu = not args.standalone and (args.flow_solver != "openlb" or
+                                    flow["openlb"]["backend"] == "gpu" or args.turbine == "wifi")
 turbine = settings["turbine"]
 blade_flexibility = turbine["blade_flexibility"]
 run_key = args.turbine + ("_standalone" if args.standalone else "") + "_" + blade_flexibility
-if args.flow_solver == "walberla":
-    run_key = "walberla_" + run_key
+if args.wifi_structure in ("mr86", "ritz6"):
+    run_key += f"_{args.wifi_structure}"
+if not args.standalone and args.flow_solver != "virtualfluids":
+    run_key = args.flow_solver + "_" + run_key
 time_stop = settings["simulation"]["time_stop_in_s"]
 reference_cases = yaml.safe_load(paths["reference"].read_text())["cases"]
 reference_case = next(case for case in reference_cases
                       if case["configuration"]["wind_speed"] == settings["simulation"]["wind_speed_in_m_s"])
 operation = reference_case["configuration"]
 
-#%% Fitted precursor power law
-manifest = yaml.safe_load(paths["precursor_manifest"].read_text())
-precursor_raw = Path(manifest["parameters_json"]).parent
-precursor_id = precursor_raw.parents[1].name
-fit_path = paths["post_data"] / f"precursor_{precursor_id}.json"
-fit = json.loads(fit_path.read_text())["power_law"]
-wind_speed = fit["reference_velocity_in_m_s"]
-hub_height = fit["reference_height_in_m"]
-shear_exponent = fit["alpha"]
+#%% Prescribed power law
+wind_speed = settings["simulation"]["wind_speed_in_m_s"]
+hub_height = flow["power_law"]["reference_height_in_m"]
+shear_exponent = flow["power_law"]["alpha"]
 
 #%% Run directories and provenance
 run_id = datetime.now(timezone.utc).strftime("%Y%m%dt%H%M%S_%fz")
-run_path = paths["raw"] / run_key / run_id
+storage = RunStorage(paths["raw"] / run_key, script_path, args.flow_solver or "standalone", run_id)
+run_path = storage.raw_path
 coupled_path = run_path / "turbine"
 coupled_path.mkdir(parents=True, exist_ok=True)
-shutil.copyfile(inputs_file, run_path / "inputs.yaml")
+(run_path / "inputs.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))
+shutil.copyfile(inputs_file, run_path / "inputs_source.yaml")
+log_terminal_overrides(storage, terminal_overrides)
+shutil.copyfile(script_path, run_path / script_path.name)
+shutil.copyfile(script_path.with_name("settings.py"), run_path / "settings.py")
 shutil.copyfile(paths["reference"], run_path / "reference.yaml")
-shutil.copyfile(fit_path, run_path / "precursor_fit.json")
-shutil.copyfile(paths["precursor_manifest"], run_path / "precursor.yaml")
 if not args.standalone and args.flow_solver == "virtualfluids":
     paths["vf_scratch"].mkdir(parents=True, exist_ok=True)
     vf_directory = TemporaryDirectory(prefix=args.turbine + "_", dir=paths["vf_scratch"])
@@ -114,8 +147,8 @@ with clock.time("initialization"):
 
         epsilon = flow["smearing_width_per_dx_fine"] * flow["reference_diameter_in_m"] / flow["nodes_per_diameter"]
         turbines, diameter, local_rotor, local_sections = setup_wifi_flex(
-            paths, turbine, operation, coupling, coupled_path, epsilon)
-        native_model = "wiFI FlexRotor"
+            paths, turbine, operation, coupling, coupled_path, epsilon, structure=args.wifi_structure)
+        native_model = {"mr86": "wiFI MR86", "k45": "wiFI FlexRotor", "ritz6": "wiFI Ritz6"}[args.wifi_structure]
     else:
         model_path = paths["hawc2_model"]
         turbine_model = HAWC2TurbineModel(
@@ -181,7 +214,7 @@ with clock.time("initialization"):
             diameter = float(np.atleast_1d(h2.get_diameter())[0])
             native_rotor_xyz = h2.get_rotor_position()
         native_rotor = turbine_transform.xyz2enh(np.asarray(native_rotor_xyz)) + np.asarray(turbine["origin_in_m"])
-        # Align the model's physical hub with the precursor reference height.
+        # Align the model's physical hub with the power-law reference height.
         height_shift = hub_height - native_rotor[2]
         htc.new_htc_structure.orientation.base.inipos[2] -= float(height_shift)
         native_rotor[2] = hub_height
@@ -244,20 +277,8 @@ else:
     sections = flow_transform.enu2xyz(local_sections - local_rotor[:, :, None, None])
 
     #%% Grid, laminar shear and actuator-line coupling
-    finest_level = len(flow["refinement_extents_in_D"])
-    dx_fine = grid_diameter / flow["nodes_per_diameter"]
-    dx_coarse = dx_fine * 2**finest_level
-    minimum, maximum = np.asarray(flow["domain_bounds_in_D"]) * grid_diameter
-    minimum = np.floor(minimum / dx_coarse) * dx_coarse
-    maximum = np.ceil(maximum / dx_coarse) * dx_coarse
-    refinement_regions = []
-    for level, (lower, upper) in enumerate(flow["refinement_extents_in_D"], 1):
-        lower_m = rotor[:, 0] + np.asarray(lower) * grid_diameter
-        upper_m = rotor[:, 0] + np.asarray(upper) * grid_diameter
-        refinement_regions.append(GridRefinement(
-            level=level, min_x=lower_m[0], min_y=lower_m[1], min_z=lower_m[2],
-            max_x=upper_m[0], max_y=upper_m[1], max_z=upper_m[2],
-        ))
+    dx_fine, dx_coarse, minimum, maximum, refinement_regions = flow_grid(flow, rotor[:, 0])
+    finest_level = len(refinement_regions)
     if args.flow_solver == "virtualfluids":
         profile = PowerLawIC(reference_speed=wind_speed, reference_height=hub_height, exponent=shear_exponent)
         config = SimulationConfig(
@@ -305,7 +326,38 @@ else:
             turbines.close()
             raise
 
-    else:
+    elif args.flow_solver == "openlb":
+        config = OpenLBConfig(
+            origin=minimum.tolist(),
+            shape=(np.rint((maximum - minimum) / dx_coarse).astype(int)
+                   + np.logical_not([flow["periodic_x"], flow["periodic_y"], flow["periodic_z"]])).tolist(),
+            periodic=[flow["periodic_x"], flow["periodic_y"], flow["periodic_z"]],
+            dx=dx_coarse, dt=coupling.dt_flow_in_s, density=turbine["density_in_kg_m3"],
+            grid_refinements=openlb_refinement_boxes(
+                refinement_regions, minimum, dx_coarse,
+                slip_bottom=flow["openlb"].get("slip_bottom") and not flow["periodic_z"],
+            ),
+            viscosity=flow["viscosity_in_m2_s"], reference_velocity=wind_speed,
+            velocity=(wind_speed, 0.0, 0.0), smearing_width=epsilon, t_end=time_stop,
+            **flow["openlb"],
+        )
+        (run_path / "parameters.json").write_text(config.model_dump_json(indent=2))
+        try:
+            with clock.time("initialization"):
+                sim = OpenLBFlowSimulation(
+                    turbines, openlb_config=config, coupling=coupling,
+                    offset=flow_transform.offset, orientation=flow_transform.orientation,
+                    wind_direction=settings["simulation"]["wind_direction_in_deg"],
+                )
+                points = sim.openlb.inflow_points()
+                velocity = np.zeros_like(points)
+                velocity[:, 0] = wind_speed * (np.maximum(points[:, 2], 0.0) / hub_height)**shear_exponent
+                sim.openlb.set_inflow(velocity, initialize=True)
+        except BaseException:
+            turbines.close()
+            raise
+
+    elif args.flow_solver == "walberla":
         config = WaLBerlaConfig(
             dx=dx_fine, dt=coupling.dt_flow_in_s, density=turbine["density_in_kg_m3"],
             viscosity=flow["viscosity_in_m2_s"], reference_velocity=wind_speed,
@@ -333,9 +385,48 @@ else:
             turbines.close()
             raise
 
+    else:
+        config = KynemaConfig(
+            dx=dx_fine, dt=coupling.dt_flow_in_s, density=turbine["density_in_kg_m3"],
+            viscosity=flow["viscosity_in_m2_s"], reference_velocity=wind_speed,
+            smearing_width=epsilon, t_end=time_stop,
+            minimum=minimum.tolist(), maximum=maximum.tolist(),
+            periodic=[flow["periodic_x"], flow["periodic_y"], flow["periodic_z"]],
+            grid_refinements=[KynemaRefinement(
+                level=region.level, minimum=(region.min_x, region.min_y, region.min_z),
+                maximum=(region.max_x, region.max_y, region.max_z),
+            ) for region in refinement_regions],
+            initial_velocity=(wind_speed, 0.0, 0.0), inflow_velocity=(wind_speed, 0.0, 0.0),
+            power_law=KynemaPowerLaw(reference_height=hub_height, exponent=shear_exponent),
+            output_path=run_path / "kynema",
+            gpu_index=settings["performance"]["gpu_index"],
+            **flow["kynema"],
+        )
+        try:
+            with clock.time("initialization"):
+                sim = Kynema_MPI_FlowSimulation(
+                    turbines, kynema_config=config, coupling=coupling,
+                    offset=flow_transform.offset, orientation=flow_transform.orientation,
+                    wind_direction=settings["simulation"]["wind_direction_in_deg"],
+                )
+        except BaseException:
+            turbines.close()
+            raise
+
+#%% Record the exchanged velocities and fluid reactions
+if not args.standalone:
+    from helpers import CouplingDiagnostics
+
+    diagnostics = CouplingDiagnostics(
+        run_path / "coupling_diagnostics.npz",
+        native_force_integral=sim.kynema.integrated_force if args.flow_solver == "kynema" else None,
+    )
+    # Record before turbine handlers advance to the next load/geometry state.
+    sim.step_handlers.insert(0, ((0.0, settings["debug"]["coupling_sample_interval_in_s"]), diagnostics))
+
 #%% Record hardware context and step the simulation
 hardware_info = dict(hardware_type="cpu")
-if not args.standalone:
+if uses_gpu:
     hardware = subprocess.check_output([
         "nvidia-smi", "-i", str(settings["performance"]["gpu_index"]),
         "--query-gpu=name,uuid,driver_version", "--format=csv,noheader",
@@ -350,21 +441,25 @@ cpu_meter = cpu_energy_meter(
     sample_interval_s=measurement["sample_interval_in_s"],
     allow_sudo_fallback=measurement["allow_sudo_rapl_read"], output_path=run_path / "power_cpu.csv",
 )
-gpu_meter = None if args.standalone else gpu_energy_meter(
+gpu_meter = None if not uses_gpu else gpu_energy_meter(
     gpu_index=measurement["gpu_index"], sample_interval_s=measurement["sample_interval_in_s"],
     output_path=run_path / "power_gpu.csv",
 )
 steps = round(sim.time_stop / coupling.dt_coupling_in_s)
 print(f"{native_model}: {steps} exchanges; raw output: {run_path}", flush=True)
 try:
-    with cpu_meter, (nullcontext() if args.standalone else gpu_meter):
+    with cpu_meter, (gpu_meter if uses_gpu else nullcontext()):
         with clock.time("stepping"):
             sim.run(sim.time_stop, verbose=1)
-            if not args.standalone:
+            if uses_gpu:
                 cp.cuda.runtime.deviceSynchronize()
 finally:
     # Native output flushing and solver destruction are outside both meters.
-    sim.close()
+    try:
+        sim.close()
+    finally:
+        if not args.standalone:
+            diagnostics.close()
 
 #%% Retain flow logs and discard the temporary initialization grid
 if not args.standalone and args.flow_solver == "virtualfluids":
@@ -374,7 +469,7 @@ if not args.standalone and args.flow_solver == "virtualfluids":
 
 #%% Save measured time and energy, then publish the completed run pointer
 clock.write(run_path / "timings.json")
-gpu_energy = 0.0 if args.standalone else gpu_meter.energy_kwh
+gpu_energy = gpu_meter.energy_kwh if uses_gpu else 0.0
 performance = dict(
     t2s_in_s=clock.samples["stepping"][0],
     simulated_time_in_s=sim.time_stop,
@@ -383,15 +478,16 @@ performance = dict(
     cpu_energy_in_kwh=cpu_meter.energy_kwh,
     gpu_energy_in_kwh=gpu_energy,
     initialization_in_s=sum(clock.samples["initialization"]),
-    timing_scope=("DYNAMIKS step loop" + ("" if args.standalone else " and final GPU synchronization")
+    timing_scope=("DYNAMIKS step loop" + (" and final GPU synchronization" if uses_gpu else "")
                   + "; excludes initialization and finalization."),
-    energy_scope=("CPU packages (RAPL)" + ("" if args.standalone else " + GPU board (sampled power)")
+    energy_scope=("CPU packages (RAPL)" + (" + GPU board (sampled power)" if uses_gpu else "")
                   + ", including idle and other processes; meters bracket the timed loop."),
 )
 result = dict(
-    run_id=run_id, turbine=args.turbine, flow_solver=args.flow_solver, standalone=args.standalone, blade_flexibility=blade_flexibility, native_model=native_model,
+    run_id=run_id, solver_name=args.solver, turbine=args.turbine, flow_solver=args.flow_solver, standalone=args.standalone, blade_flexibility=blade_flexibility, native_model=native_model,
     run_path=str(run_path), inputs=settings, operating_point=operation,
-    shear=dict(**fit, precursor_fit_path=str(fit_path)),
+    shear=dict(reference_velocity_in_m_s=wind_speed, reference_height_in_m=hub_height,
+               alpha=shear_exponent),
     geometry=(dict(diameter_in_m=diameter) if args.standalone else dict(diameter_in_m=diameter, grid_reference_diameter_in_m=grid_diameter, dx_fine_in_m=dx_fine, smearing_width_in_m=epsilon)),
     hardware=hardware_info,
     performance=performance,
@@ -400,3 +496,5 @@ result["metrics"] = compute_metrics(result)
 write_json(run_path / "performance.json", result)
 write_json(paths["raw"] / run_key / "latest.json", dict(run_path=str(run_path)))
 print(f"T2S = {performance['t2s_in_s']:.3f} s; E2S = {result['metrics']['e2s_wh']:.4f} Wh")
+
+storage.complete()
