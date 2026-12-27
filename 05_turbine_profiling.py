@@ -1,6 +1,6 @@
 #%% Imports
-"""Run: python3 wake2027/04_turbine_profiling.py [--iterations=1000].
-Inputs: inputs_turbine_profiling.yaml, referencing inputs_uniform.yaml;
+"""Run: python3 wake2027/05_turbine_profiling.py [--iterations=1000].
+Inputs: inputs_turbine_profiling.yaml, referencing 01_inputs_uniform.yaml;
 select another profiling YAML with --inputs=/path/to/inputs.yaml.
 """
 
@@ -20,12 +20,31 @@ from time import perf_counter
 script_path = Path(__file__).resolve()
 sys.modules["__main__"].__spec__ = ModuleSpec("__main__", loader=None)
 workspace = script_path.parents[1]
-sys.path[:0] = [str(workspace), str(workspace / "reference_repos/wifi-flex/src"),
-                str(workspace / "reference_repos/eddyson/src")]
+sys.path[:0] = [str(workspace), str(workspace / "reference_repos/eddyson/src")]
+
+import yaml
+
+#%% Profiling inputs and operating point
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--inputs", type=Path, default=script_path.with_name("inputs_turbine_profiling.yaml"))
+parser.add_argument("--iterations", type=int, help="Override the number of measured kernel calls")
+parser.add_argument("--model", help=argparse.SUPPRESS)
+parser.add_argument("--run-path", type=Path, help=argparse.SUPPRESS)
+args = parser.parse_args()
+inputs_file = args.inputs.resolve()
+profile = yaml.safe_load(inputs_file.read_text())
+if args.iterations is not None:
+    profile["simulation"]["iterations"] = args.iterations
+base_file = (inputs_file.parent / profile["base_inputs"]).resolve()
+settings = yaml.safe_load(base_file.read_text())
+paths = {name: (base_file.parent / value).resolve() for name, value in settings["paths"].items()}
+if args.model is not None and args.model.startswith("wifi"):
+    structure = profile["models"][args.model]["structure"]
+    source_key = "wifi_source" if args.model == "wifi" else f"wifi_{structure}_source"
+    sys.path.insert(0, str(paths[source_key] / "src"))
 
 import cupy as cp
 import numpy as np
-import yaml
 from openfast_toolbox.io.fast_input_file import FASTInputFile
 from wetb.hawc2.htc_file import HTCFile
 from wetb.hawc2.htc_extensions import HAWC2ModelLayout, HAWC2TurbineModel
@@ -36,26 +55,13 @@ from dynamiks.sites._site import UniformSite
 from dynamiks.wind_turbines.hawc2_windturbine import ALCoupling, HAWC2WindTurbines
 from dynamiks.wind_turbines.openfast_model import OpenFASTTurbineModel
 from dynamiks.wind_turbines.openfast_windturbine import OpenFASTWindTurbines
-from eddyson.io.json import write_json
+from eddyson.io.json import read_json, write_json
 from eddyson.performance.cpu import cpu_energy_meter
 from eddyson.performance.gpu import gpu_energy_meter
 from eddyson.performance.metrics import compute_metrics
-from helpers import RunStorage
+from helpers import RunStorage, setup_wifi_flex
 from tqdm.auto import tqdm
-from helpers import setup_wifi_flex
 
-#%% Profiling inputs and operating point
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--inputs", type=Path, default=script_path.with_name("inputs_turbine_profiling.yaml"))
-parser.add_argument("--iterations", type=int, help="Override the number of measured kernel calls")
-args = parser.parse_args()
-inputs_file = args.inputs.resolve()
-profile = yaml.safe_load(inputs_file.read_text())
-if args.iterations is not None:
-    profile["simulation"]["iterations"] = args.iterations
-base_file = (inputs_file.parent / profile["base_inputs"]).resolve()
-settings = yaml.safe_load(base_file.read_text())
-paths = {name: (base_file.parent / value).resolve() for name, value in settings["paths"].items()}
 raw_path = (inputs_file.parent / profile["raw_path"]).resolve()
 reference_cases = yaml.safe_load(paths["reference"].read_text())["cases"]
 operation = next(case["configuration"] for case in reference_cases
@@ -65,13 +71,18 @@ flow = settings["flow"]
 epsilon = flow["smearing_width_per_dx_fine"] * flow["reference_diameter_in_m"] / flow["nodes_per_diameter"]
 iterations = profile["simulation"]["iterations"]
 warmup_time = profile["simulation"]["warmup_in_s"]
-run_id = datetime.now(timezone.utc).strftime("%Y%m%dt%H%M%S_%fz")
-storage = RunStorage(raw_path, script_path, "standalone", run_id)
-run_path = storage.raw_path
-shutil.copyfile(script_path, run_path / script_path.name)
-shutil.copyfile(base_file, run_path / "inputs_uniform.yaml")
-shutil.copyfile(inputs_file, run_path / "inputs_turbine_profiling.yaml")
-shutil.copyfile(paths["reference"], run_path / "reference.yaml")
+# Only the parent owns storage replacement and completion. Workers write one model result.
+if args.model is None:
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dt%H%M%S_%fz")
+    storage = RunStorage(raw_path, script_path, "standalone", run_id)
+    run_path = storage.raw_path
+    shutil.copyfile(script_path, run_path / script_path.name)
+    shutil.copyfile(base_file, run_path / "inputs_uniform.yaml")
+    shutil.copyfile(inputs_file, run_path / "inputs_turbine_profiling.yaml")
+    shutil.copyfile(paths["reference"], run_path / "reference.yaml")
+else:
+    run_path = args.run_path
+    run_id = read_json(run_path / "raw_info.json")["run_id"]
 hardware = dict(
     cpu=platform.processor(), platform=platform.platform(),
     gpu=subprocess.check_output(["nvidia-smi", "--query-gpu=name,uuid,driver_version", "--format=csv,noheader"], text=True).strip(),
@@ -80,8 +91,27 @@ hardware = dict(
 results = dict(run_id=run_id, run_path=str(run_path), inputs=profile, base_inputs=settings,
                operating_point=operation, hardware=hardware, models={})
 
+#%% Each WiFi variant needs its own process: the worktrees share the wiFI module name.
+if args.model is None:
+    for model_name in profile["models"]:
+        subprocess.run([
+            sys.executable, str(script_path), "--inputs", str(inputs_file),
+            "--iterations", str(iterations), "--model", model_name, "--run-path", str(run_path),
+        ], check=True)
+        results["models"][model_name] = read_json(run_path / model_name / "profiling.json")
+        write_json(run_path / "profiling.json", results)
+    reference = results["models"][profile["reference_model"]]["kernel_wall_seconds_per_simulated_second"]
+    for result in results["models"].values():
+        result["relative_kernel_cost"] = result["kernel_wall_seconds_per_simulated_second"] / reference
+        result["relative_kernel_cost_std"] = result["std_kernel_wall_seconds_per_simulated_second"] / reference
+    write_json(run_path / "profiling.json", results)
+    write_json(raw_path / "latest.json", dict(run_path=str(run_path)))
+    storage.complete()
+    print(f"Completed profiling: {run_path}")
+    raise SystemExit
+
 #%% Flexible turbine providers, from established solvers to the modal model
-for model_name, model_inputs in profile["models"].items():
+for model_name, model_inputs in ((args.model, profile["models"][args.model]),):
     coupling = SerialCouplingParameters(**model_inputs["coupling"])
     warmup_steps = round(warmup_time / coupling.dt_coupling_in_s)
     measured_time = iterations * coupling.dt_coupling_in_s
@@ -149,17 +179,21 @@ for model_name, model_inputs in profile["models"].items():
             orientation=np.asarray(turbine["openfast_orientation"]),
         )
         native_model = "OpenFAST BeamDyn flexible blades"
-    elif model_name == "wifi":
+    elif model_name.startswith("wifi"):
+        structure = model_inputs["structure"]
+        turbine = deepcopy(turbine)
+        if model_name == "wifi_k45":
+            turbine["wifi"]["flex_rotor"].update(turbine["wifi"]["k45_comparison"])
         turbines, diameter, local_rotor, local_sections = setup_wifi_flex(
-            paths, turbine, operation, coupling, coupled_path, epsilon)
+            paths, turbine, operation, coupling, coupled_path, epsilon, structure=structure)
         log_config = turbines.simulation.logger.config
         log_config.start_time_instantaneous = time_stop
         log_config.sample_start_time_statistics = time_stop
         log_config.log_start_time_statistics = time_stop
         native_dt = coupling.dt_turbine_in_s
-        maximum_dt = turbine["wifi"]["flex_rotor"]["maximum_structural_timestep"]
+        maximum_dt = turbine["wifi"]["ritz6" if structure == "ritz6" else "flex_rotor"]["maximum_structural_timestep"]
         structural_dt = native_dt / int(np.ceil(native_dt / maximum_dt))
-        native_model = "wiFI FlexRotor"
+        native_model = "wiFI " + {"mr86": "MR86", "k45": "K45", "ritz6": "RITZ6"}[structure]
 
     #%% Dummy clock and prescribed section velocities; no induction from a flow solver
     site = UniformSite(ws=operation["wind_speed"], ti=0,
@@ -187,7 +221,7 @@ for model_name, model_inputs in profile["models"].items():
             allow_sudo_fallback=measurement["allow_sudo_rapl_read"],
             output_path=coupled_path.parent / "power_cpu.csv",
         )
-        gpu_meter = None if model_name != "wifi" else gpu_energy_meter(
+        gpu_meter = None if not model_name.startswith("wifi") else gpu_energy_meter(
             gpu_index=measurement["gpu_index"], sample_interval_s=measurement["sample_interval_in_s"],
             output_path=coupled_path.parent / "power_gpu.csv",
         )
@@ -200,7 +234,7 @@ for model_name, model_inputs in profile["models"].items():
                 sim.tuvw = (sim.time, hub_velocities, section_velocities)
                 start = perf_counter()
                 turbines.step(sim)
-                if model_name == "wifi":
+                if model_name.startswith("wifi"):
                     cp.cuda.runtime.deviceSynchronize()
                 durations.append(perf_counter() - start)
             stepping_time = perf_counter() - stepping_start
@@ -227,6 +261,9 @@ for model_name, model_inputs in profile["models"].items():
         kernel_duration_per_exchange_in_s=durations,
         final_power_in_W=final_power, maximum_final_section_force_in_N_m=float(np.max(np.abs(final_forces))),
     )
+    if model_name.startswith("wifi"):
+        result["wifi_structure"] = structure
+        result["wifi_source"] = str(paths[source_key])
     gpu_energy = 0.0 if gpu_meter is None else gpu_meter.energy_kwh
     result["hardware"] = dict(hardware_type="cpu" if gpu_meter is None else "cpu + gpu")
     result["performance"] = dict(
@@ -241,18 +278,7 @@ for model_name, model_inputs in profile["models"].items():
                      + "; includes idle and other processes, without idle subtraction; meters bracket the timed loop.",
     )
     result["metrics"] = compute_metrics(result)
-    results["models"][model_name] = result
-    write_json(run_path / "profiling.json", results)
+    write_json(coupled_path.parent / "profiling.json", result)
     print(f"{model_name}: mean {np.mean(durations):.6g} +/- {np.std(durations, ddof=1):.6g} s/call; "
           f"{total / measured_time:.4f} wall s / simulated s", flush=True)
 
-#%% Publish only the completed comparison
-reference = results["models"][profile["reference_model"]]["kernel_wall_seconds_per_simulated_second"]
-for result in results["models"].values():
-    result["relative_kernel_cost"] = result["kernel_wall_seconds_per_simulated_second"] / reference
-    result["relative_kernel_cost_std"] = result["std_kernel_wall_seconds_per_simulated_second"] / reference
-write_json(run_path / "profiling.json", results)
-write_json(raw_path / "latest.json", dict(run_path=str(run_path)))
-print(f"Completed profiling: {run_path}")
-
-storage.complete()

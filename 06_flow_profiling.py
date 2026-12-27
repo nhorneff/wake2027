@@ -28,7 +28,7 @@ from kynema_sgf import (
 )
 from pyfluids import logger
 from pyfluids.builder import (
-    DomainSpec, GridRefinement, LBMParameters, OutputSpec, PressureBC,
+    DomainSpec, LBMParameters, OutputSpec, PressureBC,
     SGSParameters, SimulationBuilder, SimulationConfig, UniformIC, VelocityBC,
 )
 from tqdm.auto import tqdm
@@ -42,7 +42,7 @@ from eddyson.io.json import write_json
 from eddyson.performance.cpu import cpu_energy_meter
 from eddyson.performance.gpu import gpu_energy_meter
 from eddyson.performance.metrics import compute_metrics
-from helpers import RunStorage
+from helpers import RunStorage, flow_grid
 
 #%% Profiling inputs and common uniform grid
 parser = argparse.ArgumentParser(description=__doc__)
@@ -66,23 +66,11 @@ warmup_time = profile["simulation"]["warmup_in_s"]
 measurement = profile["performance"]
 cp.cuda.Device(measurement["gpu_index"]).use()
 diameter = flow["reference_diameter_in_m"]
-finest_level = len(flow["refinement_extents_in_D"])
-coarse_steps = 2**finest_level
-dx_fine = diameter / flow["nodes_per_diameter"]
-dx_coarse = dx_fine * coarse_steps
-epsilon = flow["smearing_width_per_dx_fine"] * dx_fine
-minimum, maximum = np.asarray(flow["domain_bounds_in_D"]) * diameter
-minimum = np.floor(minimum / dx_coarse) * dx_coarse
-maximum = np.ceil(maximum / dx_coarse) * dx_coarse
 rotor = np.asarray(flow["rotor_center_in_D"]) * diameter
-refinement_regions = []
-for level, (lower, upper) in enumerate(flow["refinement_extents_in_D"], 1):
-    lower_m = rotor + np.asarray(lower) * diameter
-    upper_m = rotor + np.asarray(upper) * diameter
-    refinement_regions.append(GridRefinement(
-        level=level, min_x=lower_m[0], min_y=lower_m[1], min_z=lower_m[2],
-        max_x=upper_m[0], max_y=upper_m[1], max_z=upper_m[2],
-    ))
+dx_fine, dx_coarse, minimum, maximum, refinement_regions = flow_grid(flow, rotor)
+finest_level = len(refinement_regions)
+coarse_steps = 2**finest_level
+epsilon = flow["smearing_width_per_dx_fine"] * dx_fine
 
 #%% Run directories and hardware context
 raw_path = (inputs_file.parent / profile["raw_path"]).resolve()
