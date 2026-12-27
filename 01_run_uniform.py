@@ -15,6 +15,8 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+import yaml
+
 from settings import blade_options, case_blades, case_solvers, solver_options
 
 # H2Lib uses spawn. Treat this cell script like an interactive entry point so
@@ -26,6 +28,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--solver", required=True, choices=case_solvers["uniform"])
 parser.add_argument("--blade", required=True, choices=blade_options)
 parser.add_argument("--inputs", type=Path, default=script_path.with_name("01_inputs_uniform.yaml"))
+parser.add_argument("--wifi-structure", choices=("mr86", "k45", "ritz6"),
+                    help="Select a WiFi comparison worktree. K45 includes geometric torsion.")
 parser.add_argument("--raw", help="Override paths.raw; relative to the input YAML")
 parser.add_argument("--dt_coupling_in_s", "--dt-coupling-in-s", type=float)
 parser.add_argument("--n_flow_steps_per_coupling", "--n-flow-steps-per-coupling", type=int)
@@ -36,12 +40,14 @@ if args.blade not in case_blades["uniform"][args.solver]:
     parser.error(args.solver + " supports --blade=" + ", ".join(case_blades["uniform"][args.solver]) + " for this case")
 vars(args).update(solver_options[args.solver])
 args.blade_flexibility = blade_options[args.blade]
+if args.wifi_structure and (args.turbine != "wifi" or args.blade != "flex"):
+    parser.error("--wifi-structure requires a flexible WiFi case")
 
-import yaml
-
+inputs_file = args.inputs.resolve()
+settings = yaml.safe_load(inputs_file.read_text())
 if args.turbine == "wifi":
-    wifi_inputs = yaml.safe_load(args.inputs.resolve().read_text())
-    wifi_source = (args.inputs.resolve().parent / wifi_inputs["paths"]["wifi_source"]).resolve()
+    source_key = f"wifi_{args.wifi_structure}_source" if args.wifi_structure else "wifi_source"
+    wifi_source = (inputs_file.parent / settings["paths"][source_key]).resolve()
     sys.path.insert(0, str(wifi_source / "src"))
 
 
@@ -63,7 +69,7 @@ import numpy as np
 from h2lib import H2Lib
 from pyfluids import logger
 from pyfluids.builder import (
-    DomainSpec, ExternalFarmSpec, GridRefinement, LBMParameters, OutputSpec,
+    DomainSpec, ExternalFarmSpec, LBMParameters, OutputSpec,
     PressureBC, SGSParameters, SimulationConfig, UniformIC, VelocityBC,
 )
 from wetb.hawc2.mainbody import HAWC2BladeSpan
@@ -97,12 +103,13 @@ from eddyson.performance.cpu import cpu_energy_meter
 from eddyson.performance.gpu import gpu_energy_meter
 from eddyson.performance.metrics import compute_metrics
 from eddyson.performance.timer import timer
-from helpers import CouplingDiagnostics, RunStorage, apply_terminal_overrides, log_terminal_overrides, setup_wifi_flex
+from helpers import (
+    CouplingDiagnostics, RunStorage, apply_terminal_overrides, flow_grid, log_terminal_overrides,
+    openlb_refinement_boxes, setup_wifi_flex,
+)
 
 
 #%% Terminal selection and shared inputs
-inputs_file = args.inputs.resolve()
-settings = yaml.safe_load(inputs_file.read_text())
 terminal_overrides = apply_terminal_overrides(settings, args)
 paths = {name: (inputs_file.parent / value).resolve() for name, value in settings["paths"].items()}
 coupling = SerialCouplingParameters(**settings["coupling"])
@@ -111,6 +118,10 @@ uses_gpu = not args.standalone and (args.flow_solver != "openlb" or
                                     flow["openlb"]["backend"] == "gpu" or args.turbine == "wifi")
 turbine = settings["turbine"]
 run_key = args.turbine + ("_standalone" if args.standalone else "") + "_" + args.blade_flexibility
+if args.wifi_structure:
+    run_key += f"_{args.wifi_structure}"
+if args.wifi_structure == "k45":
+    turbine["wifi"]["flex_rotor"].update(turbine["wifi"]["k45_comparison"])
 if not args.standalone and args.flow_solver != "virtualfluids":
     run_key = args.flow_solver + "_" + run_key
 time_stop = settings["simulation"]["time_stop_in_s"]
@@ -254,8 +265,9 @@ with clock.time("initialization"):
     elif args.turbine == "wifi" and args.blade_flexibility == "flexible":
         epsilon = flow["smearing_width_per_dx_fine"] * flow["reference_diameter_in_m"] / flow["nodes_per_diameter"]
         turbines, diameter, local_rotor, local_sections = setup_wifi_flex(
-            paths, turbine, operation, coupling, coupled_path, epsilon)
-        native_model = "wiFI FlexRotor"
+            paths, turbine, operation, coupling, coupled_path, epsilon, structure=args.wifi_structure or "k45")
+        native_model = {None: "wiFI FlexRotor", "mr86": "wiFI MR86",
+                        "k45": "wiFI K45 + geometric torsion", "ritz6": "wiFI Ritz6"}[args.wifi_structure]
     else:
         hubs = make_empty_vector((1,))
         hubs.x[:], hubs.y[:], hubs.z[:] = turbine["origin_in_m"]
@@ -336,20 +348,8 @@ else:
     sections = flow_transform.enu2xyz(local_sections - local_rotor[:, :, None, None])
 
     #%% Grid, uniform inflow and actuator-line coupling
-    finest_level = len(flow["refinement_extents_in_D"])
-    dx_fine = grid_diameter / flow["nodes_per_diameter"]
-    dx_coarse = dx_fine * 2**finest_level
-    minimum, maximum = np.asarray(flow["domain_bounds_in_D"]) * grid_diameter
-    minimum = np.floor(minimum / dx_coarse) * dx_coarse
-    maximum = np.ceil(maximum / dx_coarse) * dx_coarse
-    refinement_regions = []
-    for level, (lower, upper) in enumerate(flow["refinement_extents_in_D"], 1):
-        lower_m = rotor[:, 0] + np.asarray(lower) * grid_diameter
-        upper_m = rotor[:, 0] + np.asarray(upper) * grid_diameter
-        refinement_regions.append(GridRefinement(
-            level=level, min_x=lower_m[0], min_y=lower_m[1], min_z=lower_m[2],
-            max_x=upper_m[0], max_y=upper_m[1], max_z=upper_m[2],
-        ))
+    dx_fine, dx_coarse, minimum, maximum, refinement_regions = flow_grid(flow, rotor[:, 0])
+    finest_level = len(refinement_regions)
     if args.flow_solver == "virtualfluids":
         config = SimulationConfig(
             lbm_params=LBMParameters(
@@ -402,7 +402,10 @@ else:
                    + np.logical_not([flow["periodic_x"], flow["periodic_y"], flow["periodic_z"]])).tolist(),
             periodic=[flow["periodic_x"], flow["periodic_y"], flow["periodic_z"]],
             dx=dx_coarse, dt=coupling.dt_flow_in_s, density=turbine["density_in_kg_m3"],
-            grid_refinements=[region.model_dump() for region in refinement_regions],
+            grid_refinements=openlb_refinement_boxes(
+                refinement_regions, minimum, dx_coarse,
+                slip_bottom=flow["openlb"].get("slip_bottom") and not flow["periodic_z"],
+            ),
             viscosity=flow["viscosity_in_m2_s"], reference_velocity=operation["wind_speed"],
             velocity=(operation["wind_speed"], 0.0, 0.0), smearing_width=epsilon, t_end=time_stop,
             **flow["openlb"],

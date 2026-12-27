@@ -27,6 +27,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--solver", required=True, choices=case_solvers["sheared_laminar"])
 parser.add_argument("--blade", required=True, choices=blade_options)
 parser.add_argument("--inputs", type=Path, default=script_path.with_name("02_inputs_sheared_laminar.yaml"))
+parser.add_argument("--wifi-structure", choices=("mr86", "k45", "ritz6"), default="k45")
 parser.add_argument("--raw", help="Override paths.raw; relative to the input YAML")
 parser.add_argument("--dt_coupling_in_s", "--dt-coupling-in-s", type=float)
 parser.add_argument("--n_flow_steps_per_coupling", "--n-flow-steps-per-coupling", type=int)
@@ -37,11 +38,14 @@ if args.blade not in case_blades["sheared_laminar"][args.solver]:
     parser.error(args.solver + " supports --blade=" + ", ".join(case_blades["sheared_laminar"][args.solver]) + " for this case")
 vars(args).update(solver_options[args.solver])
 args.blade_flexibility = blade_options[args.blade]
+if args.wifi_structure in ("mr86", "ritz6") and (args.turbine != "wifi" or args.blade != "flex"):
+    parser.error(f"--wifi-structure {args.wifi_structure} requires a flexible WiFi case")
 import yaml
 
 if args.turbine == "wifi":
     wifi_inputs = yaml.safe_load(args.inputs.resolve().read_text())
-    wifi_source = (args.inputs.resolve().parent / wifi_inputs["paths"]["wifi_source"]).resolve()
+    source_key = f"wifi_{args.wifi_structure}_source" if args.wifi_structure in ("mr86", "ritz6") else "wifi_source"
+    wifi_source = (args.inputs.resolve().parent / wifi_inputs["paths"][source_key]).resolve()
     sys.path.insert(0, str(wifi_source / "src"))
 
 
@@ -53,12 +57,18 @@ if args.flow_solver == "walberla":
     from walberla_wind import SimulationConfig as WaLBerlaConfig, GridRefinement as WaLBerlaRefinement, PowerLawProfile
     from dynamiks.walberla import WaLBerla_MPI_FlowSimulation
 
+if args.flow_solver == "kynema":
+    from kynema_sgf import (
+        GridRefinement as KynemaRefinement, PowerLawProfile as KynemaPowerLaw, SimulationConfig as KynemaConfig,
+    )
+    from dynamiks.kynema import Kynema_MPI_FlowSimulation
+
 import cupy as cp
 import numpy as np
 from h2lib import H2Lib
 from pyfluids import logger
 from pyfluids.builder import (
-    DomainSpec, ExternalFarmSpec, GridRefinement, LBMParameters, OutputSpec,
+    DomainSpec, ExternalFarmSpec, LBMParameters, OutputSpec,
     PowerLawIC, PowerLawVelocityBC, PressureBC, SimulationConfig, SlipBC,
 )
 from wetb.hawc2.mainbody import HAWC2BladeSpan, MainBody
@@ -77,7 +87,9 @@ from eddyson.performance.cpu import cpu_energy_meter
 from eddyson.performance.gpu import gpu_energy_meter
 from eddyson.performance.metrics import compute_metrics
 from eddyson.performance.timer import timer
-from helpers import RunStorage, apply_terminal_overrides, log_terminal_overrides
+from helpers import (
+    RunStorage, apply_terminal_overrides, flow_grid, log_terminal_overrides, openlb_refinement_boxes,
+)
 
 
 #%% Terminal selection and shared inputs
@@ -93,6 +105,8 @@ uses_gpu = not args.standalone and (args.flow_solver != "openlb" or
 turbine = settings["turbine"]
 blade_flexibility = turbine["blade_flexibility"]
 run_key = args.turbine + ("_standalone" if args.standalone else "") + "_" + blade_flexibility
+if args.wifi_structure in ("mr86", "ritz6"):
+    run_key += f"_{args.wifi_structure}"
 if not args.standalone and args.flow_solver != "virtualfluids":
     run_key = args.flow_solver + "_" + run_key
 time_stop = settings["simulation"]["time_stop_in_s"]
@@ -133,8 +147,8 @@ with clock.time("initialization"):
 
         epsilon = flow["smearing_width_per_dx_fine"] * flow["reference_diameter_in_m"] / flow["nodes_per_diameter"]
         turbines, diameter, local_rotor, local_sections = setup_wifi_flex(
-            paths, turbine, operation, coupling, coupled_path, epsilon)
-        native_model = "wiFI FlexRotor"
+            paths, turbine, operation, coupling, coupled_path, epsilon, structure=args.wifi_structure)
+        native_model = {"mr86": "wiFI MR86", "k45": "wiFI FlexRotor", "ritz6": "wiFI Ritz6"}[args.wifi_structure]
     else:
         model_path = paths["hawc2_model"]
         turbine_model = HAWC2TurbineModel(
@@ -263,20 +277,8 @@ else:
     sections = flow_transform.enu2xyz(local_sections - local_rotor[:, :, None, None])
 
     #%% Grid, laminar shear and actuator-line coupling
-    finest_level = len(flow["refinement_extents_in_D"])
-    dx_fine = grid_diameter / flow["nodes_per_diameter"]
-    dx_coarse = dx_fine * 2**finest_level
-    minimum, maximum = np.asarray(flow["domain_bounds_in_D"]) * grid_diameter
-    minimum = np.floor(minimum / dx_coarse) * dx_coarse
-    maximum = np.ceil(maximum / dx_coarse) * dx_coarse
-    refinement_regions = []
-    for level, (lower, upper) in enumerate(flow["refinement_extents_in_D"], 1):
-        lower_m = rotor[:, 0] + np.asarray(lower) * grid_diameter
-        upper_m = rotor[:, 0] + np.asarray(upper) * grid_diameter
-        refinement_regions.append(GridRefinement(
-            level=level, min_x=lower_m[0], min_y=lower_m[1], min_z=lower_m[2],
-            max_x=upper_m[0], max_y=upper_m[1], max_z=upper_m[2],
-        ))
+    dx_fine, dx_coarse, minimum, maximum, refinement_regions = flow_grid(flow, rotor[:, 0])
+    finest_level = len(refinement_regions)
     if args.flow_solver == "virtualfluids":
         profile = PowerLawIC(reference_speed=wind_speed, reference_height=hub_height, exponent=shear_exponent)
         config = SimulationConfig(
@@ -327,10 +329,14 @@ else:
     elif args.flow_solver == "openlb":
         config = OpenLBConfig(
             origin=minimum.tolist(),
-            shape=(np.rint((maximum - minimum) / dx_fine).astype(int)
+            shape=(np.rint((maximum - minimum) / dx_coarse).astype(int)
                    + np.logical_not([flow["periodic_x"], flow["periodic_y"], flow["periodic_z"]])).tolist(),
             periodic=[flow["periodic_x"], flow["periodic_y"], flow["periodic_z"]],
-            dx=dx_fine, dt=coupling.dt_flow_in_s, density=turbine["density_in_kg_m3"],
+            dx=dx_coarse, dt=coupling.dt_flow_in_s, density=turbine["density_in_kg_m3"],
+            grid_refinements=openlb_refinement_boxes(
+                refinement_regions, minimum, dx_coarse,
+                slip_bottom=flow["openlb"].get("slip_bottom") and not flow["periodic_z"],
+            ),
             viscosity=flow["viscosity_in_m2_s"], reference_velocity=wind_speed,
             velocity=(wind_speed, 0.0, 0.0), smearing_width=epsilon, t_end=time_stop,
             **flow["openlb"],
@@ -351,7 +357,7 @@ else:
             turbines.close()
             raise
 
-    else:
+    elif args.flow_solver == "walberla":
         config = WaLBerlaConfig(
             dx=dx_fine, dt=coupling.dt_flow_in_s, density=turbine["density_in_kg_m3"],
             viscosity=flow["viscosity_in_m2_s"], reference_velocity=wind_speed,
@@ -372,6 +378,34 @@ else:
             with clock.time("initialization"):
                 sim = WaLBerla_MPI_FlowSimulation(
                     turbines, walberla_config=config, coupling=coupling,
+                    offset=flow_transform.offset, orientation=flow_transform.orientation,
+                    wind_direction=settings["simulation"]["wind_direction_in_deg"],
+                )
+        except BaseException:
+            turbines.close()
+            raise
+
+    else:
+        config = KynemaConfig(
+            dx=dx_fine, dt=coupling.dt_flow_in_s, density=turbine["density_in_kg_m3"],
+            viscosity=flow["viscosity_in_m2_s"], reference_velocity=wind_speed,
+            smearing_width=epsilon, t_end=time_stop,
+            minimum=minimum.tolist(), maximum=maximum.tolist(),
+            periodic=[flow["periodic_x"], flow["periodic_y"], flow["periodic_z"]],
+            grid_refinements=[KynemaRefinement(
+                level=region.level, minimum=(region.min_x, region.min_y, region.min_z),
+                maximum=(region.max_x, region.max_y, region.max_z),
+            ) for region in refinement_regions],
+            initial_velocity=(wind_speed, 0.0, 0.0), inflow_velocity=(wind_speed, 0.0, 0.0),
+            power_law=KynemaPowerLaw(reference_height=hub_height, exponent=shear_exponent),
+            output_path=run_path / "kynema",
+            gpu_index=settings["performance"]["gpu_index"],
+            **flow["kynema"],
+        )
+        try:
+            with clock.time("initialization"):
+                sim = Kynema_MPI_FlowSimulation(
+                    turbines, kynema_config=config, coupling=coupling,
                     offset=flow_transform.offset, orientation=flow_transform.orientation,
                     wind_direction=settings["simulation"]["wind_direction_in_deg"],
                 )
