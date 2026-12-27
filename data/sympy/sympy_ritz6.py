@@ -1,4 +1,4 @@
-"""Run `python modal_solver_improved.py --equations` to print the derivation.
+"""Run `python sympy_ritz6.py --equations` to print the derivation.
 
 Run `python test_modal_solver_improved.py` for the frozen-inflow comparison;
 its inputs are in modal_solver_improved.yaml. NumPy, SciPy and SymPy are required.
@@ -140,7 +140,7 @@ strain_kernel = sp.lambdify(section_variables+reference_variables,
     'numpy',cse=True,dummify=True)
 for label, identity in identities.items():
     assert identity == sp.zeros(*identity.shape) if isinstance(identity, sp.MatrixBase) else identity == 0, label
-print(f"Improved derivation: verified {len(identities)} exact identities; full sectional stiffness and finite rotations.")
+print(f"Ritz6 derivation: verified {len(identities)} exact identities; full sectional stiffness and finite rotations.")
 if '--equations' in sys.argv:
     for label,equation in equations.items():
         print('\n'+label)

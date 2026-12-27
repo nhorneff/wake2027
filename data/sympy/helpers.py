@@ -1,6 +1,7 @@
 """Numerical Ritz equilibrium and shared frozen-inflow blade-element loads."""
 
 import json
+from hashlib import sha256
 from math import factorial, prod
 import re
 
@@ -18,7 +19,7 @@ from wetb.hawc2.ae_file import AEFile
 from wetb.hawc2.pc_file import PCFile
 import yaml
 
-from modal_solver_improved import curvature_kernel, rotation_kernel, spin_kernel
+from wake2027.data.sympy.sympy_ritz6 import rotation_kernel, spin_kernel, strain_kernel
 
 
 def capture_snapshot(paths, configuration, time):
@@ -53,13 +54,28 @@ def capture_snapshot(paths, configuration, time):
     with h5py.File(run/'turbine/coupled_wt0.hdf5') as store:
         descriptions = store['attribute_descriptions'].asstr()[:]
         native = store['block0000/data'][-1]
+        native_time = float(store['block0000'].attrs['time_start'][0]
+            +(len(store['block0000/data'])-1)*store['block0000'].attrs['time_step'][0])
+        assert np.isclose(native_time,time)
         columns = [next(i for i,d in enumerate(descriptions) if re.search(
             rf'elastic (?:Deflection|Rotation) blade1 {component} .*s/S=\s*1\.0+',d)) for component in ('Dy','Dx','Rz')]
         target = np.r_[native[columns]*[1,-1,1],
             native[next(i for i,d in enumerate(descriptions) if d.strip()=='Aero rotor power')]*1000,
             native[next(i for i,d in enumerate(descriptions) if d.strip()=='Aero rotor thrust')]*1000]
+        stations = {}
+        for column,description in enumerate(descriptions):
+            match = re.match(r'elastic (?:Deflection|Rotation) blade1 (Dy|Dx|Rz|Dz) .*s=\s*([-+0-9.eE]+)\[m\]',description)
+            if match:
+                component,station = match.groups()
+                stations.setdefault(float(station),{})[component] = column
+        structural_span,channels = zip(*sorted(stations.items()))
+        deflections = native[[[row[k] for k in ('Dy','Dx','Rz','Dz')] for row in channels]]*[1,-1,1,1]
     np.savez_compressed(paths['snapshot'], time_in_s=time, geometry_time_in_s=geometry_time,
         source_run_id=info['run_id'], source_path=str(run/'coupling_diagnostics.npz'),
+        source_diagnostics_sha256=sha256((run/'coupling_diagnostics.npz').read_bytes()).hexdigest(),
+        source_turbine_sha256=sha256(paths['turbine'].read_bytes()).hexdigest(),
+        native_target_time_in_s=native_time,
+        native_structural_span_in_m=np.asarray(structural_span),native_deflections=deflections,
         inputs_json=json.dumps(inputs), configuration_json=json.dumps(configuration),
         span_in_m=radial[:,0], velocity_global_in_m_s=data['section_velocity_in_m_s'][sample,:,0],
         velocity_root_in_m_s=np.array(velocities), root_to_global=np.array(frames),
@@ -115,6 +131,7 @@ def hawc2_blade(document, snapshot):
     shape['chord'] = dict(grid=(snapshot['span_in_m']/length).tolist(),values=snapshot['native_chord_in_m'].tolist())
     shape['section_offset_y'] = dict(grid=shape['chord']['grid'],values=(snapshot['native_chord_in_m']/2).tolist())
     blade.update(reference_length=length, outer_shape=shape,
+        frame_reference_axis=document['components']['blade']['reference_axis'],
         reference_axis={name:dict(grid=(span/length).tolist(),values=value.tolist())
                         for name,value in zip(('x','y','z'),(c2[:,1],-c2[:,0],c2[:,2]))},
         structure=dict(elastic_properties=properties))
@@ -123,6 +140,14 @@ def hawc2_blade(document, snapshot):
 
 def matrix_kernel(kernel, *values):
     return np.stack(np.broadcast_arrays(*kernel(*values)), axis=-1).reshape(-1, 3, 3)
+
+
+def reference_frame(tangent,twist):
+    transverse = np.hypot(tangent[:,0],tangent[:,1])
+    angle = np.arctan2(transverse,tangent[:,2])
+    bend = np.column_stack((-tangent[:,1],tangent[:,0],0*twist))
+    bend *= np.divide(angle,transverse,out=np.ones_like(angle),where=transverse>0)[:,None]
+    return (Rotation.from_rotvec(bend)*Rotation.from_rotvec(np.column_stack((0*twist,0*twist,-twist)))).as_matrix()
 
 
 def spline_basis(span, length, knots, degree):
@@ -150,7 +175,7 @@ def bardell_basis(span, length, count):
 class FrozenRotor:
     def __init__(self, document, configuration, velocities, settings, inputs, snapshot):
         blade = document['components']['blade']
-        self.length = blade['reference_axis']['z']['values'][-1]
+        self.length = blade['reference_length']
         self.root_radius = document['components']['hub']['diameter'] / 2
         self.speed = configuration['rotor_speed'] * np.pi / 30
         self.pitch = np.deg2rad(configuration['pitch'])
@@ -182,11 +207,11 @@ class FrozenRotor:
             np.array([inertia[k] for k in ('mass', 'cm_x', 'cm_y', 'i_edge', 'i_flap', 'i_plr', 'i_cp')]), axis=1)
         shape = blade['outer_shape']
         axis = blade['reference_axis']
-        self.reference_grid = np.asarray(axis['z']['grid'])*self.length
-        self.reference_positions = np.column_stack([axis[k]['values'] for k in ('x','y','z')])
         self.prebend = CubicSpline(np.asarray(axis['x']['grid']) * self.length, axis['x']['values'])
         self.sweep = CubicSpline(np.asarray(axis['y']['grid']) * self.length, axis['y']['values'])
         self.axial_reference = CubicSpline(np.asarray(axis['z']['grid']) * self.length, axis['z']['values'])
+        self.frame_axis = [CubicSpline(np.asarray(blade['frame_reference_axis'][k]['grid'])*self.length,
+                                      blade['frame_reference_axis'][k]['values']) for k in ('x','y','z')]
         self.twist = interp1d(np.asarray(shape['twist']['grid']) * self.length, np.deg2rad(shape['twist']['values']))
         self.chord = np.interp(self.sections / self.length, shape['chord']['grid'], shape['chord']['values'])
         grid = np.linspace(0,self.length,2001)
@@ -194,7 +219,8 @@ class FrozenRotor:
         self.section_arc = np.interp(self.sections,grid,arc)
         ae = snapshot['native_ae']
         thickness = np.interp(self.section_arc,ae[:,0],ae[:,2])
-        table = interp1d(snapshot['native_polar_thickness'],snapshot['native_polar_table'],axis=0)(thickness)
+        table = interp1d(snapshot['native_polar_thickness'],snapshot['native_polar_table'],axis=0,
+                        fill_value='extrapolate')(thickness)
         self.alpha_grid = np.deg2rad(snapshot['native_polar_alpha_deg'])
         self.polars = [table[:,:,i] for i in range(3)]
         ac = settings['aerodynamic_center_fraction']
@@ -205,22 +231,21 @@ class FrozenRotor:
     def reference(self, span):
         position = np.column_stack((self.prebend(span),self.sweep(span),self.axial_reference(span)))
         tangent = np.column_stack((self.prebend(span,1),self.sweep(span,1),self.axial_reference(span,1)))
-        transverse = np.hypot(tangent[:,0],tangent[:,1])
-        angle = np.arctan2(transverse,tangent[:,2])
-        bend = np.column_stack((-tangent[:,1],tangent[:,0],0*span))
-        bend *= np.divide(angle,transverse,out=np.ones_like(angle),where=transverse>0)[:,None]
-        frame = (Rotation.from_rotvec(bend)
-                 * Rotation.from_rotvec(np.column_stack((0*span, 0*span, -self.twist(span))))).as_matrix()
+        frame_tangent = np.column_stack([axis(span,1) for axis in self.frame_axis])
+        frame = reference_frame(frame_tangent,self.twist(span))
         metric = np.linalg.norm(tangent,axis=1)
         return position, frame, metric, tangent
+
+    def aerodynamic_frame(self,span):
+        tangent = np.column_stack((self.prebend(span,1),self.sweep(span,1),self.axial_reference(span,1)))
+        return reference_frame(tangent,self.twist(span))
 
     def coefficients(self, alpha):
         index = np.clip(np.searchsorted(self.alpha_grid, alpha) - 1, 0, len(self.alpha_grid) - 2)
         weight = (alpha - self.alpha_grid[index]) / (self.alpha_grid[index+1] - self.alpha_grid[index])
         station = np.arange(len(alpha))
         values = np.array([p[station,index] * (1-weight) + p[station,index+1] * weight for p in self.polars])
-        slopes = (self.polars[0][station,index+1] - self.polars[0][station,index]) / (self.alpha_grid[index+1] - self.alpha_grid[index])
-        return values, slopes
+        return values
 
     def aerodynamic_loads(self, position, frame, *, mr86=False):
         arm = np.einsum('pij,pj->pi', frame, np.column_stack((0*self.arm, self.arm, 0*self.arm)))
@@ -232,7 +257,7 @@ class FrozenRotor:
         local = np.einsum('pji,pj->pi', frame, relative)
         velocity = np.hypot(local[:,0], local[:,1])
         alpha = np.arctan2(local[:,0], local[:,1])
-        (cl, cd, cm), _ = self.coefficients(alpha)
+        cl, cd, cm = self.coefficients(alpha)
         force_local = .5*self.density*self.chord[:,None]*velocity[:,None]*np.column_stack((
             cl*local[:,1]+cd*local[:,0], -cl*local[:,0]+cd*local[:,1], 0*cl))
         force = np.einsum('pij,pj->pi', frame, force_local)
@@ -266,6 +291,7 @@ class ImprovedRitz:
         self.reference, self.frames, self.metric, self.tangent = rotor.reference(self.span)
         self.stiffness = rotor.stiffness(self.span)
         self.aero_reference, self.aero_frames, _, _ = rotor.reference(rotor.sections)
+        self.aero_frames = rotor.aerodynamic_frame(rotor.sections)
         inertia = rotor.inertia(self.span)
         self.mass = inertia[0]
         self.offset = np.column_stack((inertia[1], inertia[2], 0*inertia[0]))
@@ -304,13 +330,13 @@ class ImprovedRitz:
         angle_s = np.einsum('pin,ni->pi', self.rotation_D, q[:,3:]) / self.metric[:,None]
         elastic = matrix_kernel(rotation_kernel, *angles.T)
         spin = matrix_kernel(spin_kernel, *angles.T)
-        curvature_jac = matrix_kernel(curvature_kernel, *angles.T, *angle_s.T)
         frame = elastic @ self.frames
-        strain = np.column_stack((np.einsum('pji,pj->pi', frame, tangent)/self.metric[:,None] - [0,0,1],
-            np.einsum('pji,pjk,pk->pi', self.frames, spin, angle_s)))
+        compiled = strain_kernel(*(tangent/self.metric[:,None]).T,*angles.T,*angle_s.T,
+            *(self.tangent/self.metric[:,None]).T,*self.frames.reshape(-1,9).T)
+        compiled = np.stack(np.broadcast_arrays(*compiled),axis=-1)
+        strain = compiled[:,:6]
         sectional = np.einsum('pij,pj->pi', self.stiffness, strain)
-        force = np.einsum('pij,pj->pi', frame, sectional[:,:3])
-        m0 = np.einsum('pij,pj->pi', self.frames, sectional[:,3:])
+        local_gradient = np.einsum('pij,pi->pj',compiled[:,6:].reshape(-1,6,9),sectional)
         spin_global = elastic @ spin
         offset = np.einsum('pij,pj->pi', frame, self.offset)
         radius = self.reference + displacement + r.hub + offset
@@ -319,10 +345,9 @@ class ImprovedRitz:
         inertia_axis = np.einsum('pij,pjk,pk->pi', frame, self.inertia_cg, local_axis)
         centrifugal_moment = np.cross(offset, centrifugal) + self.load_scale*r.speed**2*np.cross(inertia_axis, r.axis)
         wr = self.weights*self.metric
-        translation = r.length*(self.D.T @ (self.weights[:,None]*force) - self.N.T @ (wr[:,None]*centrifugal))
-        rotation = -np.einsum('pin,pi,p->ni', self.rotation_N, np.einsum('pji,pj->pi', spin_global, np.cross(tangent, force)), self.weights)
-        rotation += np.einsum('pin,pi,p->ni', self.rotation_N, np.einsum('pji,pj->pi', curvature_jac, m0), wr)
-        rotation += np.einsum('pin,pi,p->ni', self.rotation_D, np.einsum('pji,pj->pi', spin, m0), self.weights)
+        translation = r.length*(self.D.T @ (self.weights[:,None]*local_gradient[:,:3]) - self.N.T @ (wr[:,None]*centrifugal))
+        rotation = np.einsum('pin,pi,p->ni',self.rotation_N,local_gradient[:,3:6],wr)
+        rotation += np.einsum('pin,pi,p->ni',self.rotation_D,local_gradient[:,6:9],self.weights)
         rotation -= np.einsum('pin,pi,p->ni', self.rotation_N, np.einsum('pji,pj->pi', spin_global, centrifugal_moment), wr)
         if aerodynamic:
             aero_angles = np.einsum('pin,ni->pi', self.aero_rotation_N, q[:,3:])
@@ -355,9 +380,12 @@ class ImprovedRitz:
         q = self.q.reshape(6, self.count).T
         displacement = self.rotor.length*(N @ q[:,:3])[0]
         elastic = matrix_kernel(rotation_kernel, *np.einsum('pin,ni->pi', self.tip_rotation_N, q[:,3:]).T)[0]
-        torsion = Rotation.from_matrix(elastic).as_rotvec()[2]
+        orientation_increment = Rotation.from_matrix(elastic).as_rotvec()
+        self.displacement = self.rotor.length*self.Na @ q[:,:3]
+        elastic_at_sections = matrix_kernel(rotation_kernel,*np.einsum('pin,ni->pi',self.aero_rotation_N,q[:,3:]).T)
+        self.torsion = np.rad2deg(Rotation.from_matrix(elastic_at_sections).as_rotvec()[:,2])
         self.solved = True
-        return np.r_[displacement[:2], np.rad2deg(torsion), self.integrated], float(np.max(abs(residual)))
+        return np.r_[displacement[:2], np.rad2deg(orientation_increment[2]), self.integrated], float(np.max(abs(residual)))
 
 
 class MR86Ritz:
@@ -370,8 +398,9 @@ class MR86Ritz:
         self.B, self.T, self.U = bardell_basis(r.sections, r.length, self.count)
         weights = np.r_[np.diff(x)[0]/2, (x[2:]-x[:-2])/2, np.diff(x)[-1]/2]
         K = r.stiffness(x)
-        scf, sce = K[:,1,5]/K[:,1,1], -K[:,0,5]/K[:,0,0]
-        GJ = K[:,5,5] - K[:,0,0]*sce**2 - K[:,1,1]*scf**2
+        tabulated = r.stiffness(r.stiffness_grid)
+        scf, sce = tabulated[:,1,5]/tabulated[:,1,1], -tabulated[:,0,5]/tabulated[:,0,0]
+        GJ = np.interp(x,r.stiffness_grid,tabulated[:,5,5]-tabulated[:,0,0]*sce**2-tabulated[:,1,1]*scf**2)
         tension_grid = np.linspace(0, r.length, 101)
         local_grid = np.array([np.linspace(v, r.length, 300) for v in tension_grid])
         tension = np.trapezoid(r.inertia(local_grid)[0]*r.speed**2*(r.root_radius+local_grid), local_grid, axis=1)
@@ -382,8 +411,8 @@ class MR86Ritz:
             U[1].T @ ((weights*K[:,2,2])[:,None]*U[1]), T[1].T @ ((weights*GJ)[:,None]*T[1]))
         self.factor = lu_factor(self.K)
         self.axial_force = U[0].T @ (weights*r.inertia(x)[0]*r.speed**2*(r.root_radius+x))
-        Ks = r.stiffness(r.sections)
-        self.shear_center = np.column_stack((Ks[:,1,5]/Ks[:,1,1], -Ks[:,0,5]/Ks[:,0,0], np.zeros(len(r.sections))))
+        self.shear_center = np.column_stack((np.interp(r.sections,r.stiffness_grid,scf),
+            np.interp(r.sections,r.stiffness_grid,sce),np.zeros(len(r.sections))))
         self.q = np.zeros(4*self.count)
 
     def residual(self, coordinates):
@@ -415,4 +444,9 @@ class MR86Ritz:
         q = self.q.reshape(4, self.count)
         displacement = Rotation.from_euler('z', -float(self.rotor.twist(self.rotor.length))).apply(
             [(B[0]@q[0])[0], (B[0]@q[1])[0], (U[0]@q[2])[0]])
+        section = np.column_stack((self.B[0]@q[0],self.B[0]@q[1],self.U[0]@q[2]))
+        rotation = Rotation.from_rotvec(np.column_stack((0*self.rotor.sections,0*self.rotor.sections,
+                                                        -self.rotor.twist(self.rotor.sections))))
+        self.displacement = rotation.apply(section)
+        self.torsion = np.rad2deg(self.T[0]@q[3])
         return np.r_[displacement[:2], np.rad2deg((T[0]@q[3])[0]), self.integrated], float(np.max(abs(residual)))

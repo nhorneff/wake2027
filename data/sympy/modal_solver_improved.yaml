@@ -7,6 +7,7 @@ paths:
   hawc2_polars: ../../../reference_repos/IEA-22-280-RWT/HAWC2/IEA-22-280-RWT-Monopile/data/IEA-22MW_pc.dat
   snapshot: frozen_vf_h2_200s.npz
   results: modal_solver_improved_results.json
+  plot: modal_solver_improved_comparison.png
 wind_speed_in_m_s: 11.0
 snapshot_time_in_s: 200.0
 relative_tolerance: 0.01
@@ -57,7 +58,7 @@ jacobian_step: 1.0e-6
 # --capture refreshes the small fixture; ordinary runs do not depend on raw data.
 # The numerical benchmark tests steady response, not the derived transient EOM.
 # Internal strain and its first derivatives are compiled directly from
-# modal_solver_improved.py, so changes to that kinematics enter the benchmark.
+# sympy_ritz6.py, so changes to that kinematics enter the benchmark.
 # Native dynamic-stall internal states are not replayed; loads use steady PC
 # coefficients. The current candidate is a research iteration, not a validated
 # replacement for wiFI's GPU time integrator.
