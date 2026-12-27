@@ -1,5 +1,8 @@
 paths:
   wifi_source: ../reference_repos/wifi-kernel-debug
+  wifi_mr86_source: ../reference_repos/wifi-mr86
+  wifi_k45_source: ../reference_repos/wifi-k45
+  wifi_ritz6_source: ../reference_repos/wifi-ritz6
   hawc2_model: ../reference_repos/IEA-22-280-RWT/HAWC2/IEA-22-280-RWT-Monopile
   openfast_model: ../reference_repos/IEA-22-280-RWT/OpenFAST
   openfast_library: ../reference_repos/openfast/build/modules/openfast-library/libopenfastlib.so
@@ -14,9 +17,9 @@ simulation:
 standalone:
   tiploss_method: 1
 coupling:
-  dt_coupling_in_s: 0.02
+  dt_coupling_in_s: 0.01
   n_flow_steps_per_coupling: 1
-  n_turbine_steps_per_coupling: 2
+  n_turbine_steps_per_coupling: 1
 flow:
   openlb:
     backend: gpu
@@ -46,7 +49,10 @@ flow:
     checkpoint_interval: -1
   rotor_center_in_D: [6.0, 6.0, 6.0]
   domain_bounds_in_D: [[0.0, 0.0, 0.0], [12.0, 12.0, 12.0]]
+  # The outlet buffer and padding below set both downstream faces.
   refinement_extents_in_D: [[[-1.0, -1.0, -1.0], [3.0, 1.0, 1.0]]]
+  outer_refinement_padding_in_D: 1.0  # Gap between boxes, clipped at the ground.
+  outer_refinement_outlet_clearance_in_D: 2.0  # Buffer downstream of the outer box.
   smearing_width_per_dx_fine: 2.011739214441018
   viscosity_in_m2_s: 1.56e-5
   quadric_limiter: 0.1
@@ -98,6 +104,22 @@ turbine:
       include_torsion: true
       include_bending_coupling: true
       include_geometric_torsion: false
+    k45_comparison:
+      include_geometric_torsion: true
+    ritz6:
+      # Select with --wifi-structure ritz6. Damping coefficient is in 1/s.
+      # Evaluate sectional loads each structural step with LES inflow held between exchanges.
+      analysis_functions: 40
+      quadrature_order: 6
+      maximum_structural_timestep: 0.01
+      non_circulatory_terms: true
+      equilibrium_tolerance: 1.0e-10
+      maximum_iterations: 32
+      mass_proportional_damping: 0.0
+      # HAWC2 blade damping_aniso_v2 in WiFI axes (flap, negative edge, span).
+      # The six values multiply the sectional stiffness and are in seconds.
+      sectional_stiffness_proportional_damping: [0.0, 0.0, 0.0, 0.004251, 0.002846, 0.001194]
+      high_frequency_spectral_radius: 0.6
 performance:
   gpu_index: 0
   sample_interval_in_s: 1.0
@@ -108,8 +130,10 @@ debug:
 
 # Match HAWC2 init_AL: vortex-based missing-induction correction with the same
 # actuator smearing width. This differs from the paper's uncorrected setup.
-# WiFi uses paths.wifi_source (debug/turbine-kernels), retaining K45. FlexRotor uses
-# eight retained modes, residual flexibility and the native modal damping.
+# With --wifi-structure mr86, k45 or ritz6, run the matching worktree in its own
+# output directory. MR86 and K45 use fixed pitching axes when fixed_bending_frame is true.
+# K45 adds the material flap–edge stiffness term and geometric torsion.
+# Without a comparison selection the launcher uses paths.wifi_source.
 # Bending curvature is assembled in fixed pitching axes; material twist rotates
 # stiffness, inertial offsets and load/motion maps consistently at each station.
 # Structural formulation: mylibrary/coupling/verification/sa2026lbmaeroelasticmodel.pdf,
@@ -132,8 +156,3 @@ debug:
 # One interior box per level is nested and background-aligned; the D3Q19 coarse
 # lattice overlaps its fine patch. dt is the finest step; coarser steps scale by 2.
 # OpenLB uses its own Smagorinsky coefficient above; QR/AMD coefficients do not apply.
-
-# Keep the validated K45 model as the production default. The optional
-# include_geometric_torsion response correction reduces torsional error in
-# compare_turbine_kernels.ipynb, but its aerodynamic feedback worsens flapwise
-# agreement there; it is not yet validated for the sheared CFD cases.
