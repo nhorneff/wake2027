@@ -1,5 +1,7 @@
 paths:
   wifi_source: ../reference_repos/wifi-kernel-debug
+  wifi_mr86_source: ../reference_repos/wifi-mr86
+  wifi_ritz6_source: ../reference_repos/wifi-ritz6
   wifi_model: ../reference_repos/IEA-22-280-RWT/windIO/IEA-22-280-RWT.yaml
   hawc2_model: ../reference_repos/IEA-22-280-RWT/HAWC2/IEA-22-280-RWT-Monopile
   reference: ../dynamiks/docs/notebooks/fast_actuator_line/data/steady_states/HAWC2/iea-22-280-rwt-steady-states-hawc2.yaml
@@ -13,13 +15,13 @@ simulation:
 standalone:
   tiploss_method: 1
 coupling:
-  dt_coupling_in_s: 0.02
+  dt_coupling_in_s: 0.01
   n_flow_steps_per_coupling: 1
-  n_turbine_steps_per_coupling: 2
+  n_turbine_steps_per_coupling: 1
 flow:
   power_law:
     reference_height_in_m: 170.0  # IEA 22 MW hub height
-    alpha: 0.20
+    alpha: 0.14
   openlb:
     backend: gpu
     collision_model: HRRBGK
@@ -34,6 +36,17 @@ flow:
   nodes_per_diameter: 64
   walberla_cells_per_block: [32, 32, 46]
   walberla_sgs_constant: 0.0
+  kynema:
+    turbulence_model: Laminar
+    godunov_type: weno_z
+    solver_relative_tolerance: 1.0e-8
+    solver_absolute_tolerance: 1.0e-8
+    solver_fixed_iterations: false
+    max_grid_size: 128
+    blocking_factor: 2  # The background grid has 46 vertical cells.
+    verbose: -1
+    plot_interval: -1
+    checkpoint_interval: -1
   rotor_center_in_D:
   - 4.0
   - 4.0
@@ -45,6 +58,7 @@ flow:
   - - 8.0
     - 8.0
     - 2.875
+  # The outlet buffer and padding below set both downstream faces.
   refinement_extents_in_D:
   - - - -1.0
       - -1.0
@@ -52,6 +66,8 @@ flow:
     - - 3.0
       - 1.0
       - 1.0
+  outer_refinement_padding_in_D: 1.0  # Gap between boxes, clipped at the ground.
+  outer_refinement_outlet_clearance_in_D: 2.0  # Buffer downstream of the outer box.
   smearing_width_per_dx_fine: 2.011739214441018
   viscosity_in_m2_s: 1.56e-05
   quadric_limiter: 0.1
@@ -126,6 +142,17 @@ turbine:
       include_torsion: true
       include_bending_coupling: true
       include_geometric_torsion: false
+    ritz6:
+      # Select with --wifi-structure ritz6. Damping coefficient is in 1/s.
+      # Full sectional stiffness and inertia, with prescribed aerodynamic line loads per exchange.
+      analysis_functions: 40
+      quadrature_order: 6
+      maximum_structural_timestep: 0.01
+      non_circulatory_terms: true
+      equilibrium_tolerance: 1.0e-10
+      maximum_iterations: 32
+      mass_proportional_damping: 0.05
+      high_frequency_spectral_radius: 0.6
   hawc2:
     master_htc: htc/iea_22mw_rwt_steps.htc
     initial_condition: 1
@@ -194,9 +221,10 @@ debug:
 # Stepping time/energy use the same scope as 01_run_uniform.py.
 
 # OpenLB (--solver=OLB-H2 or OLB-wiFI; uniform also OLB-OF) uses the selected CPU/CUDA backend with a
-# D3Q19 grid at the finest spacing throughout the domain, without refinement.
+# D3Q19 grid with the shared nested refinement, snapped to background grid faces.
+# OpenLB extends the fine box to the slip wall to avoid a one-cell background strip.
 # OpenLB uses its own Smagorinsky coefficient above; QR/AMD coefficients do not apply.
-# Initialize and impose the prescribed power law; use full-slip ground/top and no SGS.
+# OpenLB and Kynema initialize and impose the prescribed power law with slip ground/top.
 
 # Keep the validated K45 model as the production default. The optional
 # include_geometric_torsion response correction reduces torsional error in
