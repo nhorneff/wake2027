@@ -8,6 +8,7 @@ kynema_setup_torque2026
 meshes
 # Replaceable solver output, permanent run records and publication archives.
 /archieve/
+/legacy/
 /runs/
 
 # Regenerable precursor animation snapshots and metadata.
