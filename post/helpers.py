@@ -86,6 +86,17 @@ def publication_run_path(project, run_paths, case, model=None):
     return None
 
 
+def case_archive_path(archive, case_runs, case, model):
+    """Resolve a selected case payload inside its publication archive directory."""
+    entry = case_runs[case].get(model)
+    if entry is None:
+        return None
+    path = (archive / entry["path"]).resolve(strict=True)
+    if not path.is_dir() or not path.is_relative_to(archive / case):
+        raise ValueError(f"Invalid archived payload for {case}/{model}: {path}")
+    return path
+
+
 def latest_coupling_convergence_runs(project, case, group):
     """Resolve each setting's newest launch across current and former folder names."""
     project = Path(project)
@@ -281,10 +292,12 @@ def read_openfast_blade(run_path, *, final_only=False):
     geometry = read_json(run_path / "turbine/geometry.json")
     native_path = Path(geometry["native_output_file"])
     performance_path = run_path / "performance.json"
-    if not native_path.is_file() and performance_path.is_file():
+    if not native_path.is_relative_to(run_path) and performance_path.is_file():
         recorded_root = read_json(performance_path).get("run_path")
         if recorded_root and native_path.is_relative_to(recorded_root):
             native_path = run_path / native_path.relative_to(recorded_root)
+    if not native_path.resolve().is_relative_to(run_path.resolve()):
+        raise FileNotFoundError(2, "OpenFAST result is outside its run payload", str(native_path))
     frame = FASTOutputFile(str(native_path)).toDataFrame()
     if final_only:
         frame = frame.iloc[-1:]
