@@ -1,6 +1,6 @@
 #%% Imports
 """Run: python3 wake2027/01_run_uniform.py --solver=vf-hawc2 --blade=flex.
-Inputs: 01_inputs_uniform.yaml, or --inputs=/path/to/inputs.yaml.
+Inputs: 01_inputs.yaml, or --inputs=/path/to/inputs.yaml.
 Use --help for supported solver and blade names.
 """
 
@@ -17,17 +17,18 @@ from tempfile import TemporaryDirectory
 
 import yaml
 
-from wake2027.utils.settings import blade_options, case_blades, case_solvers, solver_options, wifi_structures
 
 # H2Lib uses spawn. Treat this cell script like an interactive entry point so
 # workers import their library target without executing the simulation again.
 script_path = Path(__file__).resolve()
+sys.path.insert(0, str(script_path.parents[1]))
+from wake2027.utils.settings import blade_options, case_blades, case_solvers, solver_options, wifi_structures
 sys.modules["__main__"].__spec__ = ModuleSpec("__main__", loader=None)
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--solver", required=True, choices=case_solvers["uniform"])
 parser.add_argument("--blade", required=True, choices=blade_options)
-parser.add_argument("--inputs", type=Path, default=script_path.with_name("01_inputs_uniform.yaml"))
+parser.add_argument("--inputs", type=Path, default=script_path.with_name("01_inputs.yaml"))
 parser.add_argument("--wifi-structure", choices=wifi_structures,
                     help="Select a WiFi comparison worktree. K45 includes geometric torsion.")
 parser.add_argument("--raw", help="Override paths.raw; relative to the input YAML")
@@ -138,7 +139,7 @@ shutil.copyfile(inputs_file, run_path / "inputs_source.yaml")
 (run_path / "inputs.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))
 log_terminal_overrides(storage, terminal_overrides)
 shutil.copyfile(script_path, run_path / script_path.name)
-shutil.copyfile(script_path.with_name("settings.py"), run_path / "settings.py")
+shutil.copyfile(script_path.parent / "utils/settings.py", run_path / "settings.py")
 shutil.copyfile(paths["reference"], run_path / "reference.yaml")
 if not args.standalone and args.flow_solver == "virtualfluids":
     paths["vf_scratch"].mkdir(parents=True, exist_ok=True)

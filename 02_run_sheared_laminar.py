@@ -1,6 +1,6 @@
 #%% Imports
 """Run: python3 wake2027/02_run_sheared_laminar.py --solver=vf-hawc2 --blade=flex.
-Inputs: 02_inputs_sheared_laminar.yaml, or --inputs=/path/to/inputs.yaml.
+Inputs: 02_inputs.yaml, or --inputs=/path/to/inputs.yaml.
 Use --help for supported solver and blade names.
 """
 
@@ -15,11 +15,12 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from wake2027.utils.settings import blade_options, case_blades, case_solvers, solver_options, wifi_structures
 
 # H2Lib uses spawn. Treat this cell script like an interactive entry point so
 # workers import their library target without executing the simulation again.
 script_path = Path(__file__).resolve()
+sys.path.insert(0, str(script_path.parents[1]))
+from wake2027.utils.settings import blade_options, case_blades, case_solvers, solver_options, wifi_structures
 workspace = script_path.parents[1]
 sys.modules["__main__"].__spec__ = ModuleSpec("__main__", loader=None)
 
@@ -128,7 +129,7 @@ coupled_path.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(inputs_file, run_path / "inputs_source.yaml")
 log_terminal_overrides(storage, terminal_overrides)
 shutil.copyfile(script_path, run_path / script_path.name)
-shutil.copyfile(script_path.with_name("settings.py"), run_path / "settings.py")
+shutil.copyfile(script_path.parent / "utils/settings.py", run_path / "settings.py")
 shutil.copyfile(paths["reference"], run_path / "reference.yaml")
 if not args.standalone and args.flow_solver == "virtualfluids":
     paths["vf_scratch"].mkdir(parents=True, exist_ok=True)
