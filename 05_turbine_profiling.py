@@ -26,7 +26,7 @@ import yaml
 
 #%% Profiling inputs and operating point
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--inputs", type=Path, default=script_path.with_name("inputs_turbine_profiling.yaml"))
+parser.add_argument("--inputs", type=Path, default=script_path.with_name("05_inputs.yaml"))
 parser.add_argument("--iterations", type=int, help="Override the number of measured kernel calls")
 parser.add_argument("--model", help=argparse.SUPPRESS)
 parser.add_argument("--run-path", type=Path, help=argparse.SUPPRESS)
@@ -59,7 +59,7 @@ from eddyson.io.json import read_json, write_json
 from eddyson.performance.cpu import cpu_energy_meter
 from eddyson.performance.gpu import gpu_energy_meter
 from eddyson.performance.metrics import compute_metrics
-from helpers import RunStorage, setup_wifi_flex
+from wake2027.utils.helpers import RunStorage, setup_wifi_flex
 from tqdm.auto import tqdm
 
 raw_path = (inputs_file.parent / profile["raw_path"]).resolve()

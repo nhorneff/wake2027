@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 
 import yaml
 
-from settings import blade_options, case_blades, case_solvers, solver_options, wifi_structures
+from wake2027.utils.settings import blade_options, case_blades, case_solvers, solver_options, wifi_structures
 
 # H2Lib uses spawn. Treat this cell script like an interactive entry point so
 # workers import their library target without executing the simulation again.
@@ -103,7 +103,7 @@ from eddyson.performance.cpu import cpu_energy_meter
 from eddyson.performance.gpu import gpu_energy_meter
 from eddyson.performance.metrics import compute_metrics
 from eddyson.performance.timer import timer
-from helpers import (
+from wake2027.utils.helpers import (
     CouplingDiagnostics, RunStorage, apply_terminal_overrides, flow_grid, log_terminal_overrides,
     openlb_refinement_boxes, setup_wifi_flex,
 )

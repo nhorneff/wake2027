@@ -42,11 +42,11 @@ from eddyson.io.json import write_json
 from eddyson.performance.cpu import cpu_energy_meter
 from eddyson.performance.gpu import gpu_energy_meter
 from eddyson.performance.metrics import compute_metrics
-from helpers import RunStorage, flow_grid
+from wake2027.utils.helpers import RunStorage, flow_grid
 
 #%% Profiling inputs and common uniform grid
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--inputs", type=Path, default=script_path.with_name("inputs_flow_profiling.yaml"))
+parser.add_argument("--inputs", type=Path, default=script_path.with_name("06_inputs.yaml"))
 parser.add_argument("--iterations", type=int, help="Override the number of measured kernel calls")
 args = parser.parse_args()
 inputs_file = args.inputs.resolve()

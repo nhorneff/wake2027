@@ -15,7 +15,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from settings import blade_options, case_blades, case_solvers, solver_options, wifi_structures
+from wake2027.utils.settings import blade_options, case_blades, case_solvers, solver_options, wifi_structures
 
 # H2Lib uses spawn. Treat this cell script like an interactive entry point so
 # workers import their library target without executing the simulation again.
@@ -26,7 +26,7 @@ sys.modules["__main__"].__spec__ = ModuleSpec("__main__", loader=None)
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--solver", required=True, choices=case_solvers["sheared_laminar"])
 parser.add_argument("--blade", required=True, choices=blade_options)
-parser.add_argument("--inputs", type=Path, default=script_path.with_name("02_inputs_sheared_laminar.yaml"))
+parser.add_argument("--inputs", type=Path, default=script_path.with_name("02_inputs.yaml"))
 parser.add_argument("--wifi-structure", choices=wifi_structures, default="k45")
 parser.add_argument("--raw", help="Override paths.raw; relative to the input YAML")
 parser.add_argument("--dt_coupling_in_s", "--dt-coupling-in-s", type=float)
@@ -87,7 +87,7 @@ from eddyson.performance.cpu import cpu_energy_meter
 from eddyson.performance.gpu import gpu_energy_meter
 from eddyson.performance.metrics import compute_metrics
 from eddyson.performance.timer import timer
-from helpers import (
+from wake2027.utils.helpers import (
     RunStorage, apply_terminal_overrides, flow_grid, log_terminal_overrides, openlb_refinement_boxes,
 )
 
@@ -141,7 +141,7 @@ clock = timer()
 #%% Turbine providers and geometry (setup is outside the measurement interval)
 with clock.time("initialization"):
     if args.turbine == "wifi":
-        from helpers import setup_wifi_flex
+        from wake2027.utils.helpers import setup_wifi_flex
 
         epsilon = flow["smearing_width_per_dx_fine"] * flow["reference_diameter_in_m"] / flow["nodes_per_diameter"]
         turbines, diameter, local_rotor, local_sections = setup_wifi_flex(
@@ -413,7 +413,7 @@ else:
 
 #%% Record the exchanged velocities and fluid reactions
 if not args.standalone:
-    from helpers import CouplingDiagnostics
+    from wake2027.utils.helpers import CouplingDiagnostics
 
     diagnostics = CouplingDiagnostics(
         run_path / "coupling_diagnostics.npz",
