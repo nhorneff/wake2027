@@ -15,7 +15,7 @@ from eddyson.plot.figures import layout_paper_figure
 from eddyson.plot.animation.layout import save_gif_frame
 from openfast_toolbox.io.fast_output_file import FASTOutputFile
 from scipy.spatial.transform import Rotation
-from wake2027.settings import model_folders, model_labels
+from wake2027.settings import model_folders, model_labels, raw_data_folders
 from wetb.hawc2.at_time_file import AtTimeFile
 
 
@@ -221,11 +221,13 @@ def read_coupling_convergence_run(run_path, case, turbine, analysis=None):
     return result
 
 
-def read_wifi_blade(run_path, *, final_only=False):
+def read_wifi_blade(run_path, *, final_only=False, organized=False):
     """Read blade 1 on the CPU; keep absent channels absent, including tip data."""
-    path = Path(run_path) / "turbine"
+    run_path = Path(run_path)
+    path = run_path / (raw_data_folders["turbine"] if organized else "turbine")
+    inputs_path = run_path / raw_data_folders["meta"] if organized else run_path
     geometry = read_json(path / "geometry.json")
-    inputs = yaml.safe_load((Path(run_path) / "inputs.yaml").read_text())
+    inputs = yaml.safe_load((inputs_path / "inputs.yaml").read_text())
     selection = slice(-2, None) if final_only else slice(None)
     with tables.open_file(path / "coupled.h5") as store:
         data = {}
@@ -286,16 +288,22 @@ def read_wifi_blade(run_path, *, final_only=False):
     return result
 
 
-def read_openfast_blade(run_path, *, final_only=False):
+def read_openfast_blade(run_path, *, final_only=False, organized=False):
     """Read native blade-1 channels; BeamDyn spans must identify its output nodes."""
     run_path = Path(run_path)
-    geometry = read_json(run_path / "turbine/geometry.json")
+    turbine_path = run_path / (raw_data_folders["turbine"] if organized else "turbine")
+    geometry = read_json(turbine_path / "geometry.json")
     native_path = Path(geometry["native_output_file"])
-    performance_path = run_path / "performance.json"
+    profile_path = run_path / raw_data_folders["profiling"] if organized else run_path
+    performance_path = profile_path / "performance.json"
     if not native_path.is_relative_to(run_path) and performance_path.is_file():
         recorded_root = read_json(performance_path).get("run_path")
         if recorded_root and native_path.is_relative_to(recorded_root):
-            native_path = run_path / native_path.relative_to(recorded_root)
+            relative_output = native_path.relative_to(recorded_root)
+            if organized and relative_output.parts[0] == "turbine":
+                native_path = turbine_path.joinpath(*relative_output.parts[1:])
+            else:
+                native_path = run_path / relative_output
     if not native_path.resolve().is_relative_to(run_path.resolve()):
         raise FileNotFoundError(2, "OpenFAST result is outside its run payload", str(native_path))
     frame = FASTOutputFile(str(native_path)).toDataFrame()

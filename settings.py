@@ -1,5 +1,13 @@
 """Shared solver names, supported case selections and result identifiers."""
 
+raw_data_folders = {
+    "meta": "meta",
+    "turbine": "turbine",
+    "flow": "flow",
+    "hardware": "hardware",
+    "profiling": "profiling",
+}
+
 solver_names = {
     "ellipsys": dict(name="EllipSys3D", folder_token="ellip", legend_tag="ES"),
     "virtualfluids": dict(name="VirtualFluids", folder_token="vf", legend_tag="VF"),
