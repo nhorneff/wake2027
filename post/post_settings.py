@@ -258,7 +258,6 @@ precursor_velocity_colormap = "viridis"
 
 # Selected paper comparisons: fixed HAWC2 in case 1.1, fixed VF in cases 1.2/2.
 verification_reference_style = dict(color="#9BA6AD", linestyle="-", label=f"{ellipsys_hawc2_label} (AL)", zorder=1)
-verification_wifi_flexrotor_style = dict(color="#B59ACB", linestyle=":", label=f"{vf_wifi_label} (FlexRotor)")
 verification_aerodynamic_height = (settings.text_width - subplot_margins["left"]
                                    - subplot_margins["right"] - 2 * subplot_gaps["horizontal"]) / 3
 verification_structural_height = uniform_profile_height
@@ -302,8 +301,3 @@ flexible_blade_comparison_styles = {
 }
 
 # Named worktree variants remain visible in B1 after selecting a new profiling archive.
-profiling_colors.update({"wifi_mr86": flexible_blade_comparison_styles["mr86"]["color"],
-                         "wifi_k45": flexible_blade_comparison_styles["k45"]["color"],
-                         "wifi_ritz6": flexible_blade_comparison_styles["ritz6"]["color"]})
-profiling_labels.update({"wifi_mr86": "MR86", "wifi_k45": "K45", "wifi_ritz6": "RITZ6"})
-profiling_markers.update({"wifi_mr86": "o", "wifi_k45": "D", "wifi_ritz6": "^"})
