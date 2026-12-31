@@ -15,7 +15,7 @@ from eddyson.plot.figures import layout_paper_figure
 from eddyson.plot.animation.layout import save_gif_frame
 from openfast_toolbox.io.fast_output_file import FASTOutputFile
 from scipy.spatial.transform import Rotation
-from wake2027.settings import model_folders, model_labels, raw_data_folders
+from wake2027.utils.settings import model_folders, model_labels, raw_data_folders
 from wetb.hawc2.at_time_file import AtTimeFile
 
 

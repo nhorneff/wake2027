@@ -17,7 +17,7 @@ project = Path(__file__).resolve().parent
 sys.path[:0] = [str(project.parent), str(project.parent / 'reference_repos/eddyson/src'),
                 str(project.parent / 'reference_repos/wifi-flex/src')]
 from eddyson.io.files import write_text
-from helpers import archive_checksums, archive_run
+from wake2027.utils.helpers import archive_checksums, archive_run
 
 #%% Select a completed working run or verify an existing archive
 parser = argparse.ArgumentParser(description=__doc__)

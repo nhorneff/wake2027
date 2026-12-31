@@ -2,7 +2,7 @@
 
 from eddyson.plot import settings
 from eddyson.plot.style import parameters
-from wake2027.settings import (
+from wake2027.utils.settings import (
     comparison_order, legend_tags, model_labels, model_order, solver_labels, solver_options,
 )
 
