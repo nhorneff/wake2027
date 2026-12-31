@@ -257,7 +257,7 @@ uniform_profile_height = (settings.text_width - subplot_margins["left"]
 precursor_velocity_colormap = "viridis"
 
 # Selected paper comparisons: fixed HAWC2 in case 1.1, fixed VF in cases 1.2/2.
-verification_reference_style = dict(color="#9BA6AD", linestyle="-", label=f"{ellipsys_hawc2_label} (AL)", zorder=1)
+verification_reference_style = dict(color="#687782", linestyle="--", label=f"{ellipsys_hawc2_label} (AL)", zorder=3)
 verification_aerodynamic_height = (settings.text_width - subplot_margins["left"]
                                    - subplot_margins["right"] - 2 * subplot_gaps["horizontal"]) / 3
 verification_structural_height = uniform_profile_height

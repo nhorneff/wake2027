@@ -204,7 +204,7 @@ def setup_wifi_flex(paths, turbine, operation, coupling, coupled_path, smearing_
         modal_options['fixed_bending_frame'] = fixed_bending_frame
     config = dict(flex_rotor=dict(file=str(paths['wifi_model']), **structural_settings))
     shutil.copyfile(Path(__file__), coupled_path / 'helpers.py')
-    shutil.copyfile(Path(__file__).parents[1] / 'dynamiks/dynamiks/wind_turbines/wifi_windturbine.py',
+    shutil.copyfile(Path(__file__).parents[2] / 'dynamiks/dynamiks/wind_turbines/wifi_windturbine.py',
                     coupled_path / 'wifi_windturbine.py')
     config_file = coupled_path / 'flex_rotor.json'
     write_json(config_file, config)
@@ -474,8 +474,8 @@ class RunStorage:
                            metadata_path=str(self.metadata_path.relative_to(self.project)), status='running',
                            started_utc=datetime.now(timezone.utc).isoformat(), code_revision=revision,
                            command=sys.argv, dependencies={d.metadata['Name']: d.version for d in distributions()})
-        for name in (Path(script_path).name, 'helpers.py', 'settings.py'):
-            shutil.copy2(self.project / name, self.metadata_path / name)
+        for source in (Path(script_path), Path(__file__), Path(__file__).with_name('settings.py')):
+            shutil.copy2(source, self.metadata_path / source.name)
         self.save()
         self.original_hook = sys.excepthook
         def record_failure(exc_type, error, traceback):
