@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Wake2027 actuator-line LES run metadata",
+  "description": "One record per run. Record effective settings after overrides and update the same record as the run finishes and is reviewed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "run_id", "case", "status", "started_utc", "setup", "provenance"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "run_id": {"$ref": "#/$defs/text"},
+    "case": {"enum": ["uniform", "sheared_laminar", "sheared_turbulent"]},
+    "status": {"enum": ["running", "completed", "failed", "interrupted"]},
+    "started_utc": {"type": "string", "format": "date-time"},
+    "setup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["flow_solver", "turbine_solver", "blade_flexibility", "time_stop_in_s", "inflow", "omega_rpm", "pitch_in_deg"],
+      "properties": {
+        "flow_solver": {"$ref": "#/$defs/text"},
+        "turbine_solver": {"$ref": "#/$defs/text"},
+        "blade_flexibility": {"enum": ["stiff", "flexible"]},
+        "time_stop_in_s": {"$ref": "#/$defs/positive"},
+        "inflow": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["reference_velocity_in_m_s"],
+          "properties": {
+            "reference_velocity_in_m_s": {"$ref": "#/$defs/positive", "description": "Uniform inlet speed or the reference speed of the sheared inflow."},
+            "reference_height_in_m": {"$ref": "#/$defs/positive"},
+            "alpha": {"type": "number", "description": "Power-law shear exponent, when used."},
+            "precursor_run_id": {"$ref": "#/$defs/text", "description": "Run ID of the precursor supplying the inflow, when used."},
+            "precursor_start_in_s": {"$ref": "#/$defs/nonnegative"}
+          },
+          "dependentRequired": {"alpha": ["reference_height_in_m"], "precursor_start_in_s": ["precursor_run_id"]}
+        },
+        "omega_rpm": {"$ref": "#/$defs/nonnegative", "description": "Prescribed rotor speed in revolutions per minute."},
+        "pitch_in_deg": {"type": "number"},
+        "numerics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["dx_fine_in_m", "smearing_width_in_m", "aerodynamic_sections_per_blade", "dt_flow_in_s", "dt_turbine_in_s", "dt_coupling_in_s"],
+          "properties": {
+            "dx_fine_in_m": {"$ref": "#/$defs/positive"},
+            "smearing_width_in_m": {"$ref": "#/$defs/positive"},
+            "aerodynamic_sections_per_blade": {"type": "integer", "minimum": 1},
+            "dt_flow_in_s": {"$ref": "#/$defs/positive", "description": "Native flow step on the finest grid."},
+            "dt_turbine_in_s": {"$ref": "#/$defs/positive"},
+            "dt_coupling_in_s": {"$ref": "#/$defs/positive"}
+          }
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command", "software", "inputs"],
+      "properties": {
+        "command": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "Exact launch command as an argument list, including the executable."},
+        "software": {
+          "type": "object",
+          "description": "Git revisions or exact executable build IDs. Add other dependencies when they matter to the run.",
+          "required": ["wake2027", "dynamiks", "flow_solver", "turbine_solver"],
+          "additionalProperties": {"$ref": "#/$defs/text"}
+        },
+        "inputs": {
+          "type": "object",
+          "description": "Relative paths to retained files or stable references to versioned shared inputs. The resolved configuration carries the full domain, boundary and initial conditions, turbine settings, and output sampling.",
+          "required": ["resolved_config", "turbine_model"],
+          "additionalProperties": {"$ref": "#/$defs/text"}
+        },
+        "source_snapshot": {"$ref": "#/$defs/text", "description": "Path to a retained patch or source snapshot when the recorded revisions do not fully describe the code used."}
+      }
+    },
+    "results": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "finished_utc": {"type": "string", "format": "date-time"},
+        "simulated_time_in_s": {"$ref": "#/$defs/nonnegative", "description": "Simulation time actually reached."},
+        "error": {"$ref": "#/$defs/text"},
+        "log": {"$ref": "#/$defs/text", "description": "Relative path to the retained run log."},
+        "performance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["t2s_in_s", "timing_scope", "cpu"],
+          "properties": {
+            "t2s_in_s": {"$ref": "#/$defs/positive", "description": "Measured wall time for the stated scope."},
+            "timing_scope": {"$ref": "#/$defs/text"},
+            "e2s_in_kwh": {"$ref": "#/$defs/nonnegative"},
+            "energy_scope": {"$ref": "#/$defs/text"},
+            "cpu": {"$ref": "#/$defs/text", "description": "CPU model."},
+            "gpu": {"$ref": "#/$defs/text", "description": "GPU model, when used."},
+            "mpi_ranks": {"type": "integer", "minimum": 1},
+            "threads_per_rank": {"type": "integer", "minimum": 1}
+          },
+          "dependentRequired": {"e2s_in_kwh": ["energy_scope"]}
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "description": "Optional scientific review after inspecting the run. Publication figure selections are recorded in publication.json.",
+      "additionalProperties": false,
+      "required": ["decision", "note"],
+      "properties": {
+        "decision": {"enum": ["accepted", "rejected"]},
+        "note": {"$ref": "#/$defs/text", "description": "Brief reason for the review decision."},
+        "diagnostics": {"$ref": "#/$defs/text", "description": "Relative path to the review plots or extracted diagnostics."}
+      }
+    }
+  },
+  "if": {"properties": {"status": {"const": "completed"}}},
+  "then": {
+    "required": ["results"],
+    "properties": {
+      "setup": {"required": ["numerics"]},
+      "results": {"required": ["finished_utc", "simulated_time_in_s"]}
+    }
+  },
+  "$defs": {
+    "text": {"type": "string", "minLength": 1},
+    "positive": {"type": "number", "exclusiveMinimum": 0},
+    "nonnegative": {"type": "number", "minimum": 0}
+  }
+}
