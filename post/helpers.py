@@ -15,6 +15,7 @@ from eddyson.plot.figures import layout_paper_figure
 from eddyson.plot.animation.layout import save_gif_frame
 from openfast_toolbox.io.fast_output_file import FASTOutputFile
 from scipy.spatial.transform import Rotation
+from wake2027.settings import model_folders, model_labels
 from wetb.hawc2.at_time_file import AtTimeFile
 
 
@@ -68,14 +69,35 @@ def plot_power_law_mach_regions(dt_fine, alpha, *, D, height, region_bottoms, re
                      first_mach_violation=first_violation, figure=str(output_path))
 
 
+def publication_run_path(project, run_paths, case, model=None):
+    """Resolve an explicitly selected publication run with its current or historical key."""
+    keys = (case,) if model is None else (f"{case}/{model_folders[model]}", f"{case}/{model}")
+    archive = project / "archieve"
+    for key in keys:
+        if key not in run_paths:
+            continue
+        path = project / run_paths[key]
+        if path.is_dir():
+            return path
+        if path.is_relative_to(archive):
+            legacy_path = project / "legacy/data" / path.relative_to(archive)
+            if legacy_path.is_dir():
+                return legacy_path
+    return None
+
+
 def latest_coupling_convergence_runs(project, case, group):
     """Resolve each setting's newest launch across current and former folder names."""
     project = Path(project)
     cases = ("sheared", "sheared_laminar") if case == "sheared_laminar" else (case,)
     records = []
+    model = "hawc2_flexible"
     for case_name in cases:
-        records.extend((project / "runs" / case_name / f"{group}_convergence").glob("*/hawc2_flexible/*/record.json"))
-        records.extend((project / "raw" / case_name / f"{group}_convergence").glob("*/hawc2_flexible/raw_info.json"))
+        for folder in (model_folders[model], model):
+            runs = project / "runs" / case_name / f"{group}_convergence"
+            raw = project / "raw" / case_name / f"{group}_convergence"
+            records.extend(runs.glob(f"*/{folder}/*/record.json"))
+            records.extend(raw.glob(f"*/{folder}/raw_info.json"))
     latest = {}
     for record_path in records:
         info = read_json(record_path)
@@ -98,7 +120,7 @@ def latest_coupling_convergence_runs(project, case, group):
         current = read_json(path / "raw_info.json")
         if current["run_id"] != info["run_id"] or current["status"] != "completed":
             raise RuntimeError(f"Latest run changed during selection: {path}")
-        entries[setting] = dict(run_path=str(path), turbine="hawc2", solver="VF-H2", blade="flex",
+        entries[setting] = dict(run_path=str(path), turbine="hawc2", solver=model_labels[model], blade="flex",
                                 run_id=info["run_id"], metadata_path=info["metadata_path"])
     return entries
 
@@ -255,8 +277,14 @@ def read_wifi_blade(run_path, *, final_only=False):
 
 def read_openfast_blade(run_path, *, final_only=False):
     """Read native blade-1 channels; BeamDyn spans must identify its output nodes."""
-    geometry = read_json(Path(run_path) / "turbine/geometry.json")
+    run_path = Path(run_path)
+    geometry = read_json(run_path / "turbine/geometry.json")
     native_path = Path(geometry["native_output_file"])
+    performance_path = run_path / "performance.json"
+    if not native_path.is_file() and performance_path.is_file():
+        recorded_root = read_json(performance_path).get("run_path")
+        if recorded_root and native_path.is_relative_to(recorded_root):
+            native_path = run_path / native_path.relative_to(recorded_root)
     frame = FASTOutputFile(str(native_path)).toDataFrame()
     if final_only:
         frame = frame.iloc[-1:]

@@ -3,19 +3,22 @@
 from eddyson.plot import settings
 from eddyson.plot.style import parameters
 from wake2027.settings import (
-    comparison_order, model_order, solver_abbreviations, solver_options, solver_pairs, turbulent_models,
+    comparison_order, legend_tags, model_labels, model_order, solver_labels, solver_options,
 )
 
-standalone_openfast_models = ("openfast_standalone_stiff", "openfast_standalone_flexible")
+ellipsys_tag = legend_tags["ellipsys"]
+ellipsys_hawc2_label = f"{ellipsys_tag}–{legend_tags['hawc2']}"
+vf_hawc2_label = model_labels["hawc2_flexible"]
+vf_wifi_label = model_labels["wifi_flexible"]
 
 flexibility_linestyles = {"rigid": "--", "flex": "-"}
 flexibility_markerfaces = {"rigid": "none", "flex": "auto"}
 legend_key_color = "0.3"
 solver_legend_groups = {
-    "VF-based": tuple(name for name, options in solver_options.items()
-                      if options["flow_solver"] == "virtualfluids"),
-    "H2 / OF-based": tuple(name for name, options in solver_options.items()
-                            if options["turbine"] in ("hawc2", "openfast")),
+    f"{legend_tags['virtualfluids']}-based": tuple(solver_labels[name] for name, options in solver_options.items()
+                                                 if options["flow_solver"] == "virtualfluids"),
+    f"{legend_tags['hawc2']} / {legend_tags['openfast']}-based": tuple(
+        solver_labels[name] for name, options in solver_options.items() if options["turbine"] in ("hawc2", "openfast")),
 }
 solver_legend_options = {"ncols": 2, "handlelength": 1.0, "handletextpad": 0.35,
                          "columnspacing": 0.8, "labelspacing": 0.4}
@@ -26,7 +29,7 @@ solver_legend_footer_labels = {"±1 temporal std": "±1 temporal\nstd",
 
 rc_params = parameters(tex=False)
 modal_comparison_styles = {
-    'reference': dict(color='#666666',linestyle='-',label='VF–H2'),
+    'reference': dict(color='#666666',linestyle='-',label=vf_hawc2_label),
     'mr86': dict(color='#70A9CF',linestyle='--',label='MR86'),
     'improved': dict(color='#82B39A',linestyle='-',label='Improved'),
 }
@@ -43,10 +46,7 @@ colors = {"reference": "#666666", "wifi_stiff": "#70A9CF",
           "hawc2_standalone_flexible": "#70A9CF", "hawc2_stiff": "#DDA46F", "hawc2_flexible": "#DDA46F",
           "openfast_stiff": "#82B39A", "openfast_flexible": "#82B39A"}
 colors["hawc2_standalone_stiff"] = colors["hawc2_standalone_flexible"]
-labels = {"reference": "IEA report"}
-labels.update({model + "_" + flexibility: "-".join(solver_abbreviations[solver] for solver in pair)
-               for model, pair in solver_pairs.items() for flexibility in ("stiff", "flexible")})
-labels.update({model: solver_abbreviations["openfast"] for model in standalone_openfast_models})
+labels = {"reference": "IEA report", **model_labels}
 reference_marker_size = 2.5
 markers = {"wifi_stiff": "o", "hawc2_stiff": "s", "openfast_stiff": "D",
            "hawc2_flexible": "s", "openfast_flexible": "D"}
@@ -135,15 +135,11 @@ for flexibility in ("stiff", "flexible"):
         colors[model + "_" + flexibility] = color
         markers[model + "_" + flexibility] = marker
 
-turbulent_colors = {case: colors[model] for case, model in turbulent_models.items()}
-turbulent_labels = {case: labels[model] for case, model in turbulent_models.items()}
-turbulent_linestyles = {case: linestyles[model] for case, model in turbulent_models.items()}
-
 # Isolated flexible turbine costs; preserve each provider's publication color.
 profiling_colors = {"hawc2": colors["hawc2_flexible"],
                     "openfast": colors["openfast_flexible"],
                     "wifi": colors["wifi_flexible"]}
-profiling_labels = {model: solver_abbreviations[model] for model in ("hawc2", "openfast", "wifi")}
+profiling_labels = {model: legend_tags[model] for model in ("hawc2", "openfast", "wifi")}
 profiling_ticks = profiling_labels
 profiling_bar_width = 0.65
 profiling_errorbar_capsize = 2.0
@@ -155,13 +151,13 @@ profiling_markers = {"hawc2": markers["hawc2_flexible"],
 flow_profiling_colors = {"virtualfluids": colors["hawc2_flexible"],
                          "walberla": colors["walberla_hawc2_flexible"],
                          "kynema": colors["kynema_hawc2_flexible"]}
-flow_profiling_labels = {model: solver_abbreviations[model] for model in ("virtualfluids", "walberla", "kynema")}
+flow_profiling_labels = {model: legend_tags[model] for model in ("virtualfluids", "walberla", "kynema")}
 flow_profiling_ticks = flow_profiling_labels
 flow_profiling_markers = {"virtualfluids": "s", "walberla": "X", "kynema": "p"}
 
 
 # Uniform computational domains and rotor-plane grids.
-domain_labels = (" / ".join(solver_abbreviations[key] for key in ("virtualfluids", "walberla", "kynema")), "EL3D-AL", "EL3D-BR")
+domain_labels = (" / ".join(legend_tags[key] for key in ("virtualfluids", "walberla", "kynema")), f"{ellipsys_tag}–AL", f"{ellipsys_tag}–BR")
 domain_projection = ((1.0, 0.48, 0.0), (0.0, 0.40, 1.0))
 domain_color = "#70A9CF"
 domain_refinement_color = "#DDA46F"
@@ -179,7 +175,7 @@ geometry_gaps = {"horizontal": 0.12, "vertical": 0.0}
 geometry_panel_width = (settings.column_width - geometry_margins["left"]
                         - geometry_margins["right"] - 3 * geometry_gaps["horizontal"]) / 4
 domain_panel_aspect = 1.0
-geometry_panel_labels = ("\n".join(solver_abbreviations[key] for key in ("virtualfluids", "walberla", "kynema")), "EL3D-AL", "EL3D-BR")
+geometry_panel_labels = ("\n".join(legend_tags[key] for key in ("virtualfluids", "walberla", "kynema")), f"{ellipsys_tag}–AL", f"{ellipsys_tag}–BR")
 geometry_legend_options = {"loc": "center", "frameon": False,
                            "handlelength": 0.7, "handletextpad": 0.3, "borderpad": 0.0}
 mesh_node_size = 0.3
@@ -189,7 +185,7 @@ mesh_ticks = (-1.0, 0.0, 1.0)
 
 
 # Case 2 retains only the actuator-line layouts and the final legend panel.
-case2_geometry_labels = ("\n".join(solver_abbreviations[key] for key in ("virtualfluids", "walberla")), "EL3D-AL")
+case2_geometry_labels = ("\n".join(legend_tags[key] for key in ("virtualfluids", "walberla")), f"{ellipsys_tag}–AL")
 case2_geometry_panel_width = (settings.column_width - geometry_margins["left"]
                               - geometry_margins["right"] - 2 * geometry_gaps["horizontal"]) / 3
 case2_floor_color = "#666666"
@@ -246,11 +242,11 @@ br_tip_span_fraction = 0.99
 br_tip_camera = (20.0, -70.0)
 br_detail_face_color = "#F4F4F4"
 
-coordinate_titles = ("(a) ENU\nReference", f"(b) {solver_abbreviations['hawc2']}\nTurbine global",
-                     f"(c) {solver_abbreviations['openfast']} / {solver_abbreviations['wifi']}\nTurbine global",
-                     f"(d) {solver_abbreviations['virtualfluids']} / {solver_abbreviations['walberla']}\n"
-                     f"{solver_abbreviations['kynema']} / {solver_abbreviations['ellipsys']}-AL",
-                     f"(e) {solver_abbreviations['ellipsys']}-BR\nNative flow", "(f) Exchange\nVia ENU")
+coordinate_titles = ("(a) ENU\nReference", f"(b) {legend_tags['hawc2']}\nTurbine global",
+                     f"(c) {legend_tags['openfast']} / {legend_tags['wifi']}\nTurbine global",
+                     f"(d) {legend_tags['virtualfluids']} / {legend_tags['walberla']}\n"
+                     f"{legend_tags['kynema']} / {ellipsys_tag}–AL",
+                     f"(e) {ellipsys_tag}–BR\nNative flow", "(f) Exchange\nVia ENU")
 
 
 # Uniform profiles share square panel dimensions on text-width canvases.
@@ -261,8 +257,8 @@ uniform_profile_height = (settings.text_width - subplot_margins["left"]
 precursor_velocity_colormap = "viridis"
 
 # Selected paper comparisons: fixed HAWC2 in case 1.1, fixed VF in cases 1.2/2.
-verification_reference_style = dict(color="#9BA6AD", linestyle="-", label="EL3D-H2 (AL)", zorder=1)
-verification_wifi_flexrotor_style = dict(color="#B59ACB", linestyle=":", label="VF-wiFI FlexRotor")
+verification_reference_style = dict(color="#9BA6AD", linestyle="-", label=f"{ellipsys_hawc2_label} (AL)", zorder=1)
+verification_wifi_flexrotor_style = dict(color="#B59ACB", linestyle=":", label=f"{vf_wifi_label} (FlexRotor)")
 verification_aerodynamic_height = (settings.text_width - subplot_margins["left"]
                                    - subplot_margins["right"] - 2 * subplot_gaps["horizontal"]) / 3
 verification_structural_height = uniform_profile_height
@@ -299,10 +295,10 @@ numerical_legend_options = {"loc": "center", "frameon": False, "fontsize": 6,
 
 # Coupled flexible-blade comparison: native H2 followed by the Ritz variants.
 flexible_blade_comparison_styles = {
-    "h2": dict(color="#666666", linestyle="-", label="VF-H2"),
-    "mr86": dict(color="#70A9CF", linestyle="--", label="VF-MR86"),
-    "k45": dict(color="#DDA46F", linestyle="-.", label="VF-K45"),
-    "ritz6": dict(color="#82B39A", linestyle="-", label="VF-RITZ6"),
+    "h2": dict(color="#666666", linestyle="-", label=vf_hawc2_label),
+    "mr86": dict(color="#70A9CF", linestyle="--", label=f"{vf_wifi_label} (MR86)"),
+    "k45": dict(color="#DDA46F", linestyle="-.", label=f"{vf_wifi_label} (K45)"),
+    "ritz6": dict(color="#82B39A", linestyle="-", label=f"{vf_wifi_label} (RITZ6)"),
 }
 
 # Named worktree variants remain visible in B1 after selecting a new profiling archive.

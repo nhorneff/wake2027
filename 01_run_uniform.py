@@ -1,5 +1,5 @@
 #%% Imports
-"""Run: python3 wake2027/01_run_uniform.py --solver=VF-H2 --blade=flex.
+"""Run: python3 wake2027/01_run_uniform.py --solver=vf-hawc2 --blade=flex.
 Inputs: 01_inputs_uniform.yaml, or --inputs=/path/to/inputs.yaml.
 Use --help for supported solver and blade names.
 """
@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 
 import yaml
 
-from settings import blade_options, case_blades, case_solvers, solver_options
+from settings import blade_options, case_blades, case_solvers, solver_options, wifi_structures
 
 # H2Lib uses spawn. Treat this cell script like an interactive entry point so
 # workers import their library target without executing the simulation again.
@@ -28,7 +28,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--solver", required=True, choices=case_solvers["uniform"])
 parser.add_argument("--blade", required=True, choices=blade_options)
 parser.add_argument("--inputs", type=Path, default=script_path.with_name("01_inputs_uniform.yaml"))
-parser.add_argument("--wifi-structure", choices=("mr86", "k45", "ritz6"),
+parser.add_argument("--wifi-structure", choices=wifi_structures,
                     help="Select a WiFi comparison worktree. K45 includes geometric torsion.")
 parser.add_argument("--raw", help="Override paths.raw; relative to the input YAML")
 parser.add_argument("--dt_coupling_in_s", "--dt-coupling-in-s", type=float)
@@ -117,13 +117,11 @@ flow = settings["flow"]
 uses_gpu = not args.standalone and (args.flow_solver != "openlb" or
                                     flow["openlb"]["backend"] == "gpu" or args.turbine == "wifi")
 turbine = settings["turbine"]
-run_key = args.turbine + ("_standalone" if args.standalone else "") + "_" + args.blade_flexibility
+run_key = f"{args.run_folder}_{args.blade_flexibility}"
 if args.wifi_structure:
     run_key += f"_{args.wifi_structure}"
 if args.wifi_structure == "k45":
     turbine["wifi"]["flex_rotor"].update(turbine["wifi"]["k45_comparison"])
-if not args.standalone and args.flow_solver != "virtualfluids":
-    run_key = args.flow_solver + "_" + run_key
 time_stop = settings["simulation"]["time_stop_in_s"]
 reference_cases = yaml.safe_load(paths["reference"].read_text())["cases"]
 reference_case = next(case for case in reference_cases
